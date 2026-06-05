@@ -1,0 +1,899 @@
+import { useState, useEffect, useRef } from 'react'
+import {
+  FolderOpen,
+  Database,
+  FileText,
+  Bot,
+  ExternalLink,
+  RefreshCw,
+  CheckCircle,
+  XCircle,
+  ChevronDown,
+  ChevronRight,
+  File,
+  Folder,
+  ArrowLeft,
+  MapPin,
+  Settings,
+  BookOpen,
+  Lightbulb,
+  MessageSquare,
+  GitCommit,
+  Zap,
+  Activity,
+  Save,
+  X,
+  Edit3,
+  User,
+  Copy,
+} from 'lucide-react'
+import type { ToolInfo, ProjectToolData, ProjectDataItem, FileInfo, ActivityLog, ConversationMessage } from '../types'
+import { invoke } from '../utils/tauri'
+
+type ViewMode = 'overview' | 'activity' | 'project-detail' | 'file-browser' | 'file-content' | 'conversation-files' | 'log-detail'
+
+export default function Tools() {
+  const [tools, setTools] = useState<ToolInfo[]>([])
+  const [projectData, setProjectData] = useState<ProjectToolData[]>([])
+  const [loading, setLoading] = useState(true)
+  const [expandedTool, setExpandedTool] = useState<string | null>(null)
+
+  // 操作日志
+  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([])
+  const [logsLoading, setLogsLoading] = useState(false)
+  const [selectedLogTool, setSelectedLogTool] = useState<string | null>(null)
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null)
+
+  // 文件浏览状态
+  const [viewMode, setViewMode] = useState<ViewMode>('overview')
+  const [currentProject, setCurrentProject] = useState<ProjectToolData | null>(null)
+  const [currentFilePath, setCurrentFilePath] = useState<string | null>(null)
+  const [fileContent, setFileContent] = useState<string | null>(null)
+  const [originalContent, setOriginalContent] = useState<string | null>(null)
+  const [isEditing, setIsEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [dirFiles, setDirFiles] = useState<FileInfo[]>([])
+  const [dirLoading, setDirLoading] = useState(false)
+  const [dirPath, setDirPath] = useState<string | null>(null)
+  const [conversationFiles, setConversationFiles] = useState<ActivityLog[]>([])
+  const [currentConversation, setCurrentConversation] = useState<string | null>(null)
+  const [conversationMessages, setConversationMessages] = useState<ConversationMessage[]>([])
+  const [convLoading, setConvLoading] = useState(false)
+  const [selectedLog, setSelectedLog] = useState<ActivityLog | null>(null)
+
+  const editorRef = useRef<HTMLTextAreaElement>(null)
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const [toolsRes, projectRes] = await Promise.all([
+        invoke('get_tools_status') as Promise<ToolInfo[]>,
+        invoke('scan_project_data') as Promise<ProjectToolData[]>,
+      ])
+      setTools(toolsRes)
+      setProjectData(projectRes)
+    } catch (e) {
+      console.error(e)
+    }
+    setLoading(false)
+  }
+
+  const loadActivityLogs = async (toolName: string) => {
+    setLogsLoading(true)
+    setSelectedLogTool(toolName)
+    try {
+      const logs = await invoke('get_activity_logs', { toolName, limit: 200 }) as ActivityLog[]
+      setActivityLogs(logs)
+    } catch (e) {
+      console.error(e)
+      setActivityLogs([])
+    }
+    setLogsLoading(false)
+  }
+
+  useEffect(() => { load() }, [])
+
+  const handleOpenPath = async (path: string) => {
+    try { await invoke('open_path', { path }) } catch (e) { console.error(e) }
+  }
+
+  const handleBrowseDir = async (path: string) => {
+    setDirPath(path)
+    setDirLoading(true)
+    try {
+      const result = await invoke('list_dir_contents', { path }) as FileInfo[]
+      setDirFiles(result.sort((a, b) => {
+        if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1
+        return a.name.localeCompare(b.name)
+      }))
+      setViewMode('file-browser')
+    } catch (e) {
+      console.error(e)
+      setDirFiles([])
+    }
+    setDirLoading(false)
+  }
+
+  const handleViewFile = async (path: string) => {
+    setCurrentFilePath(path)
+    setFileContent(null)
+    setOriginalContent(null)
+    setIsEditing(false)
+    try {
+      const content = await invoke('read_file_content', { path }) as string
+      setFileContent(content)
+      setOriginalContent(content)
+      setViewMode('file-content')
+    } catch (e) {
+      console.error(e)
+      setFileContent('无法读取文件内容')
+      setOriginalContent(null)
+      setViewMode('file-content')
+    }
+  }
+
+  const handleSaveFile = async () => {
+    if (!currentFilePath || fileContent === null) return
+    setSaving(true)
+    try {
+      await invoke('save_file_content', { path: currentFilePath, content: fileContent })
+      setOriginalContent(fileContent)
+      setIsEditing(false)
+    } catch (e) {
+      console.error('保存失败', e)
+    }
+    setSaving(false)
+  }
+
+  const handleDiscardEdit = () => {
+    if (originalContent !== null) {
+      setFileContent(originalContent)
+    }
+    setIsEditing(false)
+  }
+
+  const handleItemClick = (item: ProjectDataItem) => {
+    if (item.name.endsWith('/')) {
+      handleBrowseDir(item.path)
+    } else {
+      handleViewFile(item.path)
+    }
+  }
+
+  const handleViewConversation = async (conversationId: string) => {
+    setCurrentConversation(conversationId)
+    setConvLoading(true)
+    setConversationMessages([])
+    try {
+      const msgs = await invoke('get_cursor_conversation_detail', { conversationId }) as ConversationMessage[]
+      setConversationMessages(msgs)
+      setViewMode('conversation-files')
+    } catch (e) {
+      console.error(e)
+    }
+    setConvLoading(false)
+  }
+
+  // 点击操作日志条目 - 根据类型跳转
+  const handleLogClick = (log: ActivityLog) => {
+    // 有 file_path 的，打开文件编辑
+    if (log.file_path) {
+      handleViewFile(log.file_path)
+      return
+    }
+    // ai_code 类型，查看对话文件
+    if (log.log_type === 'ai_code') {
+      handleViewConversation(log.id)
+      return
+    }
+    // 其他类型，展开详情面板
+    setExpandedLogId(expandedLogId === log.id ? null : log.id)
+  }
+
+  // 判断日志是否可点击
+  const isLogClickable = (log: ActivityLog) => {
+    return !!log.file_path || log.log_type === 'ai_code' || !!log.detail || !!log.extra
+  }
+
+  const formatSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  }
+
+  const formatDate = (ts: number) => {
+    if (!ts) return '-'
+    return new Date(ts * 1000).toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit',
+    })
+  }
+
+  const formatDateFull = (ts: number) => {
+    if (!ts) return '-'
+    return new Date(ts * 1000).toLocaleString('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    })
+  }
+
+  const getItemIcon = (itemType: string) => {
+    switch (itemType) {
+      case 'config': return <Settings size={14} className="text-blue-400" />
+      case 'plan': return <Lightbulb size={14} className="text-amber-400" />
+      case 'rules': return <BookOpen size={14} className="text-purple-400" />
+      case 'memory': return <Database size={14} className="text-emerald-400" />
+      case 'session': return <MessageSquare size={14} className="text-cyan-400" />
+      case 'claude_md': return <FileText size={14} className="text-orange-400" />
+      default: return <File size={14} className="text-dark-500" />
+    }
+  }
+
+  const getItemLabel = (itemType: string) => {
+    switch (itemType) {
+      case 'config': return '配置'
+      case 'plan': return '计划'
+      case 'rules': return '规则'
+      case 'memory': return '记忆'
+      case 'session': return '会话'
+      case 'claude_md': return '指令'
+      default: return '其他'
+    }
+  }
+
+  const getItemLabelColor = (itemType: string) => {
+    switch (itemType) {
+      case 'config': return 'text-blue-400 bg-blue-500/10'
+      case 'plan': return 'text-amber-400 bg-amber-500/10'
+      case 'rules': return 'text-purple-400 bg-purple-500/10'
+      case 'memory': return 'text-emerald-400 bg-emerald-500/10'
+      case 'session': return 'text-cyan-400 bg-cyan-500/10'
+      case 'claude_md': return 'text-orange-400 bg-orange-500/10'
+      default: return 'text-dark-400 bg-dark-800'
+    }
+  }
+
+  const getLogIcon = (logType: string) => {
+    switch (logType) {
+      case 'ai_code': return <Zap size={14} className="text-blue-400" />
+      case 'commit': return <GitCommit size={14} className="text-emerald-400" />
+      case 'conversation': return <MessageSquare size={14} className="text-cyan-400" />
+      case 'memory': return <Database size={14} className="text-purple-400" />
+      case 'automation': return <Zap size={14} className="text-amber-400" />
+      case 'automation_run': return <Activity size={14} className="text-green-400" />
+      case 'claude_md': return <FileText size={14} className="text-orange-400" />
+      case 'config': return <Settings size={14} className="text-blue-400" />
+      case 'plan': return <Lightbulb size={14} className="text-amber-400" />
+      case 'file_change': return <File size={14} className="text-dark-400" />
+      default: return <File size={14} className="text-dark-500" />
+    }
+  }
+
+  const getLogLabel = (logType: string) => {
+    switch (logType) {
+      case 'ai_code': return 'AI编码'
+      case 'commit': return '提交'
+      case 'conversation': return '对话'
+      case 'memory': return '记忆'
+      case 'automation': return '自动化'
+      case 'automation_run': return '运行'
+      case 'claude_md': return '指令'
+      case 'config': return '配置'
+      case 'plan': return '计划'
+      case 'file_change': return '文件'
+      default: return logType
+    }
+  }
+
+  const getLogLabelColor = (logType: string) => {
+    switch (logType) {
+      case 'ai_code': return 'text-blue-400 bg-blue-500/10'
+      case 'commit': return 'text-emerald-400 bg-emerald-500/10'
+      case 'conversation': return 'text-cyan-400 bg-cyan-500/10'
+      case 'memory': return 'text-purple-400 bg-purple-500/10'
+      case 'automation': return 'text-amber-400 bg-amber-500/10'
+      case 'automation_run': return 'text-green-400 bg-green-500/10'
+      case 'claude_md': return 'text-orange-400 bg-orange-500/10'
+      case 'config': return 'text-blue-400 bg-blue-500/10'
+      case 'plan': return 'text-amber-400 bg-amber-500/10'
+      case 'file_change': return 'text-dark-400 bg-dark-800'
+      default: return 'text-dark-400 bg-dark-800'
+    }
+  }
+
+  const toolMeta: Record<string, { desc: string; color: string; globalPaths: { path: string; label: string }[] }> = {
+    'Cursor': {
+      desc: 'AI 代码编辑器，基于 VS Code',
+      color: 'blue',
+      globalPaths: [
+        { path: '~/.cursor/', label: '全局配置' },
+        { path: '~/Library/Application Support/Cursor/', label: '应用数据' },
+      ],
+    },
+    'CodeBuddy': {
+      desc: '腾讯 AI 编程助手',
+      color: 'purple',
+      globalPaths: [
+        { path: '~/.codebuddy/', label: '全局配置' },
+        { path: '~/Library/Application Support/CodeBuddy CN/', label: '应用数据' },
+      ],
+    },
+    'Claude Code': {
+      desc: 'Anthropic Claude CLI 工具',
+      color: 'amber',
+      globalPaths: [
+        { path: '~/.claude/', label: '全局配置' },
+      ],
+    },
+  }
+
+  const hasUnsavedChanges = fileContent !== originalContent
+
+  // ── 文件内容视图（可编辑） ──
+  if (viewMode === 'file-content' && currentFilePath) {
+    return (
+      <div className="p-8 max-w-5xl mx-auto animate-fade-in">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => {
+                if (isEditing && hasUnsavedChanges) {
+                  if (!confirm('有未保存的更改，确定返回？')) return
+                }
+                if (dirPath) setViewMode('file-browser')
+                else if (currentProject) setViewMode('project-detail')
+                else setViewMode('overview')
+                setCurrentFilePath(null)
+                setFileContent(null)
+                setOriginalContent(null)
+                setIsEditing(false)
+              }}
+              className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors"
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <FileText size={16} className="text-dark-400" />
+            <span className="text-sm text-dark-200 font-mono truncate max-w-md">{currentFilePath.split('/').pop()}</span>
+            {hasUnsavedChanges && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400">未保存</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {isEditing ? (
+              <>
+                <button
+                  onClick={handleDiscardEdit}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors"
+                >
+                  <X size={12} /> 取消
+                </button>
+                <button
+                  onClick={handleSaveFile}
+                  disabled={saving || !hasUnsavedChanges}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs rounded-lg transition-colors"
+                >
+                  <Save size={12} /> {saving ? '保存中...' : '保存'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button onClick={() => handleOpenPath(currentFilePath)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors">
+                  <ExternalLink size={12} /> 在编辑器中打开
+                </button>
+                <button
+                  onClick={() => setIsEditing(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded-lg transition-colors"
+                >
+                  <Edit3 size={12} /> 编辑
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-2 border-b border-dark-800 bg-dark-900/50 flex items-center justify-between">
+            <code className="text-[10px] text-dark-500 font-mono truncate">{currentFilePath}</code>
+            <span className="text-[10px] text-dark-600">{isEditing ? '编辑模式' : '只读模式'}</span>
+          </div>
+          {isEditing ? (
+            <textarea
+              ref={editorRef}
+              value={fileContent || ''}
+              onChange={(e) => setFileContent(e.target.value)}
+              className="w-full p-4 text-xs text-dark-300 font-mono bg-transparent resize-none outline-none overflow-auto max-h-[70vh] whitespace-pre break-words leading-relaxed focus:ring-0"
+              style={{ minHeight: '400px' }}
+              spellCheck={false}
+            />
+          ) : (
+            <pre className="p-4 text-xs text-dark-300 font-mono overflow-x-auto max-h-[70vh] whitespace-pre-wrap break-words leading-relaxed">
+              {fileContent || '加载中...'}
+            </pre>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // ── 目录浏览视图 ──
+  if (viewMode === 'file-browser' && dirPath) {
+    return (
+      <div className="p-8 max-w-4xl mx-auto animate-fade-in">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => {
+                setViewMode(currentProject ? 'project-detail' : 'overview')
+                setDirPath(null)
+                setDirFiles([])
+              }}
+              className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors"
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <Folder size={16} className="text-blue-400" />
+            <div>
+              <h2 className="text-lg font-bold text-dark-50">{dirPath.split('/').pop()}</h2>
+              <p className="text-dark-500 text-xs font-mono">{dirPath}</p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={() => handleOpenPath(dirPath)} className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors">
+              <ExternalLink size={12} /> 在 Finder 中打开
+            </button>
+            <button onClick={() => handleBrowseDir(dirPath)} className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 transition-colors">
+              <RefreshCw size={14} />
+            </button>
+          </div>
+        </div>
+        {dirLoading ? (
+          <div className="flex items-center justify-center py-20 text-dark-500"><RefreshCw size={18} className="animate-spin mr-2" />加载中...</div>
+        ) : dirFiles.length === 0 ? (
+          <div className="text-center py-20 text-dark-500"><FolderOpen size={32} className="mx-auto mb-3 opacity-30" /><p>目录为空或不存在</p></div>
+        ) : (
+          <div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
+            <div className="px-4 py-2 border-b border-dark-800 bg-dark-900/50">
+              <span className="text-xs text-dark-500">{dirFiles.length} 个项目</span>
+            </div>
+            <div className="divide-y divide-dark-800">
+              {dirFiles.map(file => (
+                <button key={file.path} onClick={() => file.is_dir ? handleBrowseDir(file.path) : handleViewFile(file.path)}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-dark-800/50 transition-colors text-left group">
+                  {file.is_dir ? <Folder size={16} className="text-blue-400 shrink-0" /> : <File size={16} className="text-dark-500 shrink-0" />}
+                  <span className="flex-1 text-sm text-dark-200 group-hover:text-blue-400 transition-colors truncate">{file.name}</span>
+                  <span className="text-[10px] text-dark-600 shrink-0">{formatSize(file.size)}</span>
+                  <span className="text-[10px] text-dark-600 shrink-0">{formatDate(file.modified)}</span>
+                  <ChevronRight size={12} className="text-dark-600 group-hover:text-blue-400 transition-colors shrink-0" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ── 对话详情视图 ──
+  if (viewMode === 'conversation-files' && currentConversation) {
+    return (
+      <div className="p-8 max-w-4xl mx-auto animate-fade-in">
+        <div className="flex items-center gap-3 mb-6">
+          <button onClick={() => { setViewMode('activity'); setCurrentConversation(null); setConversationMessages([]) }}
+            className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors">
+            <ArrowLeft size={16} />
+          </button>
+          <Zap size={16} className="text-blue-400" />
+          <div>
+            <h2 className="text-lg font-bold text-dark-50">对话详情</h2>
+            <p className="text-dark-500 text-xs font-mono">ID: {currentConversation.slice(0, 8)}...</p>
+          </div>
+        </div>
+
+        {convLoading ? (
+          <div className="flex items-center justify-center py-20 text-dark-500">
+            <RefreshCw size={18} className="animate-spin mr-2" />加载对话内容...
+          </div>
+        ) : conversationMessages.length === 0 ? (
+          <div className="text-center py-20 text-dark-500">
+            <MessageSquare size={32} className="mx-auto mb-3 opacity-30" />
+            <p>未找到对话内容</p>
+            <p className="text-xs mt-1">该对话可能已被清除或数据不可用</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {conversationMessages.map((msg, i) => {
+              const isUser = msg.msg_type === 1
+              const isAI = msg.msg_type === 2
+              return (
+                <div key={i} className={`
+                  rounded-xl border overflow-hidden
+                  ${isUser ? 'bg-dark-900 border-dark-800' : 'bg-dark-950 border-blue-500/20'}
+                `}>
+                  {/* 消息头 */}
+                  <div className="flex items-center gap-2 px-4 py-2 border-b border-dark-800/50">
+                    {isUser ? (
+                      <User size={14} className="text-dark-400" />
+                    ) : (
+                      <Bot size={14} className="text-blue-400" />
+                    )}
+                    <span className="text-xs font-medium text-dark-400">
+                      {isUser ? '用户' : 'AI'}
+                    </span>
+                    {msg.model && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full text-blue-400 bg-blue-500/10">
+                        {msg.model}
+                      </span>
+                    )}
+                    {msg.is_agentic && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full text-amber-400 bg-amber-500/10">
+                        Agent
+                      </span>
+                    )}
+                  </div>
+                  {/* 消息内容 */}
+                  <div className="px-4 py-3">
+                    {msg.text && (
+                      <p className="text-sm text-dark-200 whitespace-pre-wrap leading-relaxed">{msg.text}</p>
+                    )}
+                    {/* 关联文件 */}
+                    {msg.file_paths.length > 0 && (
+                      <div className="mt-3 space-y-1">
+                        <p className="text-[10px] text-dark-600 uppercase tracking-wider font-bold">
+                          涉及文件 ({msg.file_paths.length})
+                        </p>
+                        {msg.file_paths.map((fp, fi) => {
+                          const fileName = fp.split('/').pop() || fp
+                          const exists = fp.startsWith('/')
+                          return (
+                            <button key={fi}
+                              onClick={() => exists ? handleViewFile(fp) : undefined}
+                              className={`
+                                w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-colors
+                                ${exists ? 'hover:bg-dark-800/50 cursor-pointer group' : 'opacity-50'}
+                              `}
+                            >
+                              <File size={12} className="text-dark-500 group-hover:text-blue-400 transition-colors shrink-0" />
+                              <span className="text-xs text-dark-300 group-hover:text-blue-400 transition-colors truncate flex-1 font-mono">
+                                {fileName}
+                              </span>
+                              <span className="text-[10px] text-dark-600 font-mono truncate max-w-[200px]">
+                                {fp.replace(/^\/Users\/[^/]+/, '~')}
+                              </span>
+                              {exists && <Edit3 size={10} className="text-dark-600 group-hover:text-blue-400 transition-colors shrink-0" />}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ── 项目详情视图 ──
+  if (viewMode === 'project-detail' && currentProject) {
+    return (
+      <div className="p-8 max-w-4xl mx-auto animate-fade-in">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <button onClick={() => { setViewMode('overview'); setCurrentProject(null) }}
+              className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors">
+              <ArrowLeft size={16} />
+            </button>
+            <MapPin size={16} className="text-blue-400" />
+            <div>
+              <h2 className="text-lg font-bold text-dark-50">{currentProject.project_name}</h2>
+              <p className="text-dark-500 text-xs font-mono">{currentProject.project_path}</p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-blue-500/10 text-blue-400">{currentProject.tool_name}</span>
+            <button onClick={() => handleOpenPath(currentProject.project_path)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors">
+              <ExternalLink size={12} /> 在 Finder 中打开
+            </button>
+          </div>
+        </div>
+        <div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-2 border-b border-dark-800 bg-dark-900/50">
+            <span className="text-xs text-dark-500">{currentProject.data_items.length} 项数据 · 点击查看/编辑</span>
+          </div>
+          <div className="divide-y divide-dark-800">
+            {currentProject.data_items.map((item, i) => (
+              <button key={i} onClick={() => handleItemClick(item)}
+                className="w-full flex items-center gap-3 px-4 py-3 hover:bg-dark-800/50 transition-colors text-left group">
+                {getItemIcon(item.item_type)}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-dark-200 group-hover:text-blue-400 transition-colors">{item.name}</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${getItemLabelColor(item.item_type)}`}>{getItemLabel(item.item_type)}</span>
+                  </div>
+                  {item.preview && <p className="text-[10px] text-dark-500 mt-0.5 truncate font-mono">{item.preview}</p>}
+                </div>
+                <span className="text-[10px] text-dark-600 shrink-0">{formatSize(item.size)}</span>
+                <span className="text-[10px] text-dark-600 shrink-0">{formatDate(item.modified)}</span>
+                <ChevronRight size={14} className="text-dark-600 group-hover:text-blue-400 transition-colors shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // ── 操作日志视图（全部可点击） ──
+  if (viewMode === 'activity') {
+    return (
+      <div className="p-8 max-w-4xl mx-auto animate-fade-in">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <button onClick={() => { setViewMode('overview'); setSelectedLogTool(null); setActivityLogs([]); setExpandedLogId(null) }}
+              className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors">
+              <ArrowLeft size={16} />
+            </button>
+            <Activity size={20} className="text-blue-400" />
+            <div>
+              <h2 className="text-lg font-bold text-dark-50">{selectedLogTool} · 操作日志</h2>
+              <p className="text-dark-400 text-xs">{activityLogs.length} 条记录</p>
+            </div>
+          </div>
+          <button onClick={() => { if (selectedLogTool) loadActivityLogs(selectedLogTool) }}
+            className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 transition-colors">
+            <RefreshCw size={14} className={logsLoading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+
+        {logsLoading ? (
+          <div className="flex items-center justify-center py-20 text-dark-500"><RefreshCw size={18} className="animate-spin mr-2" />加载中...</div>
+        ) : activityLogs.length === 0 ? (
+          <div className="text-center py-20 text-dark-500"><Activity size={32} className="mx-auto mb-3 opacity-30" /><p>未找到操作记录</p></div>
+        ) : (
+          <div className="space-y-1">
+            {activityLogs.map(log => {
+              const clickable = isLogClickable(log)
+              const isExpanded = expandedLogId === log.id
+              return (
+                <div key={log.id}>
+                  <div
+                    onClick={() => handleLogClick(log)}
+                    className={`
+                      flex items-start gap-3 px-4 py-3 rounded-lg transition-colors
+                      ${clickable ? 'hover:bg-dark-800/50 cursor-pointer group' : 'hover:bg-dark-900/50'}
+                    `}
+                  >
+                    <div className="mt-0.5 shrink-0">{getLogIcon(log.log_type)}</div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${getLogLabelColor(log.log_type)}`}>
+                          {getLogLabel(log.log_type)}
+                        </span>
+                        <span className="text-sm text-dark-200 group-hover:text-blue-400 transition-colors">{log.title}</span>
+                        {log.model && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full text-blue-400 bg-blue-500/10">{log.model}</span>
+                        )}
+                        {/* 标记可操作性 */}
+                        {log.file_path && !['ai_code'].includes(log.log_type) && (
+                          <span className="text-[10px] text-blue-400/50 flex items-center gap-0.5">
+                            <Edit3 size={8} /> 可编辑
+                          </span>
+                        )}
+                      </div>
+                      {log.detail && !isExpanded && (
+                        <p className="text-xs text-dark-500 mt-1 line-clamp-2 font-mono">{log.detail}</p>
+                      )}
+                      {log.project_path && (
+                        <p className="text-[10px] text-dark-600 mt-0.5 font-mono truncate">
+                          📁 {log.project_path.replace(/^\/Users\/[^/]+/, '~')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="shrink-0 text-right flex items-center gap-2">
+                      <p className="text-[10px] text-dark-600">{formatDateFull(log.timestamp)}</p>
+                      {clickable && (
+                        log.file_path && !['ai_code'].includes(log.log_type)
+                          ? <Edit3 size={12} className="text-dark-600 group-hover:text-blue-400 transition-colors" />
+                          : <ChevronRight size={12} className={`text-dark-600 group-hover:text-blue-400 transition-colors transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 展开的详情面板 - 对没有 file_path 的记录 */}
+                  {isExpanded && !log.file_path && (
+                    <div className="ml-9 mr-4 mb-2 bg-dark-950 border border-dark-800 rounded-lg p-4 space-y-2">
+                      {log.detail && (
+                        <div>
+                          <p className="text-[10px] text-dark-600 uppercase tracking-wider mb-1">详情</p>
+                          <p className="text-xs text-dark-300 font-mono whitespace-pre-wrap leading-relaxed">{log.detail}</p>
+                        </div>
+                      )}
+                      {log.extra && (
+                        <div>
+                          <p className="text-[10px] text-dark-600 uppercase tracking-wider mb-1">附加数据</p>
+                          <pre className="text-xs text-dark-400 font-mono whitespace-pre-wrap leading-relaxed">
+                            {(() => {
+                              try { return JSON.stringify(JSON.parse(log.extra), null, 2) }
+                              catch { return log.extra }
+                            })()}
+                          </pre>
+                        </div>
+                      )}
+                      {log.project_path && (
+                        <div>
+                          <p className="text-[10px] text-dark-600 uppercase tracking-wider mb-1">项目路径</p>
+                          <code className="text-xs text-dark-400 font-mono">{log.project_path}</code>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-3 pt-1">
+                        <span className="text-[10px] text-dark-600">时间: {formatDateFull(log.timestamp)}</span>
+                        <span className="text-[10px] text-dark-600">ID: {log.id.slice(0, 16)}...</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ── 工具列表总览视图 ──
+  return (
+    <div className="p-8 max-w-4xl mx-auto animate-fade-in">
+      <div className="flex items-center justify-between mb-8">
+        <div>
+          <h2 className="text-2xl font-bold text-dark-50">工具管理</h2>
+          <p className="text-dark-400 text-sm mt-1">浏览各工具在项目中的数据记录</p>
+        </div>
+        <button onClick={load} className="p-2 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 transition-colors">
+          <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center py-20 text-dark-500"><RefreshCw size={18} className="animate-spin mr-2" />扫描项目数据中...</div>
+      ) : (
+        <div className="space-y-4">
+          {tools.map(tool => {
+            const meta = toolMeta[tool.tool_name]
+            const isFound = tool.status === 'found'
+            const isExpanded = expandedTool === tool.tool_name
+            const toolProjects = projectData.filter(p => p.tool_name === tool.tool_name)
+            const totalItems = toolProjects.reduce((sum, p) => sum + p.data_items.length, 0)
+
+            return (
+              <div key={tool.tool_name} className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden hover:border-dark-700 transition-colors">
+                {/* 工具头部 */}
+                <button onClick={() => setExpandedTool(isExpanded ? null : tool.tool_name)}
+                  className="w-full text-left p-5 flex items-start justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${isFound ? 'bg-emerald-500/10' : 'bg-dark-800'}`}>
+                      <Bot size={20} className={isFound ? 'text-emerald-400' : 'text-dark-600'} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-bold text-dark-100">{tool.tool_name}</h3>
+                        {isFound && toolProjects.length > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-500/10 text-blue-400">
+                            {toolProjects.length} 个项目 · {totalItems} 条记录
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-dark-500">{meta?.desc || '未知工具'}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {isFound ? (
+                      <span className="flex items-center gap-1 text-xs text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full">
+                        <CheckCircle size={12} /> 已发现
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 text-xs text-dark-500 bg-dark-800 px-2 py-1 rounded-full">
+                        <XCircle size={12} /> 未安装
+                      </span>
+                    )}
+                    {isExpanded ? <ChevronDown size={16} className="text-dark-500" /> : <ChevronRight size={16} className="text-dark-500" />}
+                  </div>
+                </button>
+
+                {/* 展开详情 */}
+                {isExpanded && isFound && (
+                  <div className="px-5 pb-5 border-t border-dark-800 pt-4">
+                    {/* 操作日志入口 - 核心功能 */}
+                    <div className="mb-4">
+                      <button
+                        onClick={() => { loadActivityLogs(tool.tool_name); setViewMode('activity') }}
+                        className="w-full flex items-center gap-3 px-4 py-3 bg-gradient-to-r from-blue-600/10 to-purple-600/10 
+                                   rounded-lg border border-blue-500/20 hover:border-blue-500/40 transition-all cursor-pointer group"
+                      >
+                        <Activity size={18} className="text-blue-400 group-hover:text-blue-300 transition-colors" />
+                        <div className="flex-1 text-left">
+                          <span className="text-sm text-blue-300 font-medium group-hover:text-blue-200 transition-colors">
+                            查看操作日志
+                          </span>
+                          <p className="text-[10px] text-dark-400">
+                            {tool.tool_name === 'Cursor' && 'AI 代码追踪 · 对话记录 · 提交评分'}
+                            {tool.tool_name === 'CodeBuddy' && '用户记忆 · 自动化规则 · 运行记录'}
+                            {tool.tool_name === 'Claude Code' && '项目指令 · 配置文件'}
+                          </p>
+                        </div>
+                        <ChevronRight size={16} className="text-blue-400/50 group-hover:text-blue-400 transition-colors" />
+                      </button>
+                    </div>
+
+                    {/* 项目数据列表 */}
+                    {toolProjects.length > 0 && (
+                      <div className="mb-4">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-dark-600 mb-3">项目数据记录</p>
+                        <div className="space-y-2">
+                          {toolProjects.map((proj, i) => (
+                            <div key={i}
+                              onClick={() => { setCurrentProject(proj); setViewMode('project-detail') }}
+                              className="flex items-center gap-3 px-3 py-2.5 bg-dark-950/50 rounded-lg border border-dark-800
+                                         hover:border-blue-500/30 hover:bg-dark-800/30 transition-all cursor-pointer group">
+                              <MapPin size={14} className="text-dark-600 group-hover:text-blue-400 transition-colors shrink-0" />
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs text-dark-200 font-medium group-hover:text-blue-400 transition-colors">{proj.project_name}</span>
+                                  <span className="text-[10px] text-dark-600">{proj.data_items.length} 项</span>
+                                </div>
+                                <code className="block text-[10px] text-dark-500 font-mono truncate">
+                                  {proj.project_path.replace(/^\/Users\/[^/]+/, '~')}
+                                </code>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {[...new Set(proj.data_items.map(d => d.item_type))].slice(0, 4).map(t => (
+                                  <span key={t} className={`text-[10px] px-1.5 py-0.5 rounded-full ${getItemLabelColor(t)}`}>{getItemLabel(t)}</span>
+                                ))}
+                                <ChevronRight size={14} className="text-dark-600 group-hover:text-blue-400 transition-colors" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 全局配置目录 */}
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-dark-600 mb-3">全局配置</p>
+                      <div className="space-y-2">
+                        {(meta?.globalPaths || []).map((p, i) => (
+                          <div key={i} className="flex items-center gap-2 px-3 py-2.5 bg-dark-950/50 rounded-lg border border-dark-800
+                                                  hover:border-blue-500/30 hover:bg-dark-800/30 transition-all cursor-pointer group"
+                            onClick={() => handleBrowseDir(p.path)}>
+                            <FolderOpen size={14} className="text-dark-600 group-hover:text-blue-400 transition-colors shrink-0" />
+                            <div className="flex-1 min-w-0">
+                              <span className="text-xs text-dark-300 font-medium group-hover:text-blue-400 transition-colors">{p.label}</span>
+                              <code className="block text-[10px] text-dark-500 font-mono truncate">{p.path}</code>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button onClick={(e) => { e.stopPropagation(); handleOpenPath(p.path) }}
+                                className="p-1 rounded text-dark-600 hover:text-blue-400 transition-colors" title="在 Finder 中打开">
+                                <ExternalLink size={12} />
+                              </button>
+                              <ChevronRight size={14} className="text-dark-600 group-hover:text-blue-400 transition-colors" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {toolProjects.length === 0 && (
+                      <div className="text-center py-4 text-dark-500 text-xs">在工作目录下未发现该项目级数据</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,1331 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+// ── 数据结构 ─────────────────────────────────
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ToolInfo {
+    pub tool_name: String,
+    pub tool_version: Option<String>,
+    pub data_path: String,
+    pub status: String,
+    pub item_count: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AITimelineItem {
+    pub id: String,
+    pub tool: String,
+    pub action_type: String,
+    pub timestamp: i64,
+    pub title: String,
+    pub detail: Option<String>,
+    pub project_path: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ToolStats {
+    pub tool_name: String,
+    pub session_count: usize,
+    pub action_count: usize,
+    pub memory_count: usize,
+    pub last_active: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectDataItem {
+    pub name: String,
+    pub path: String,
+    pub item_type: String, // "config" | "plan" | "rules" | "memory" | "session" | "claude_md" | "other"
+    pub size: u64,
+    pub modified: i64,
+    pub preview: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectToolData {
+    pub project_name: String,
+    pub project_path: String,
+    pub tool_name: String,
+    pub data_items: Vec<ProjectDataItem>,
+}
+
+// ── 对话消息数据结构 ──────────────────────────
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub bubble_id: String,
+    pub msg_type: i32, // 1=用户, 2=AI, 其他
+    pub text: String,
+    pub model: Option<String>,
+    pub is_agentic: Option<bool>,
+    pub file_paths: Vec<String>, // 关联的文件路径
+}
+
+// ── 操作日志数据结构 ──────────────────────────
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ActivityLog {
+    pub id: String,
+    pub tool: String,
+    pub log_type: String, // "ai_code" | "commit" | "conversation" | "memory" | "automation" | "claude_md" | "plan"
+    pub title: String,
+    pub detail: Option<String>,
+    pub model: Option<String>,
+    pub project_path: Option<String>,
+    pub file_path: Option<String>,
+    pub timestamp: i64,
+    pub extra: Option<String>, // JSON 格式的附加数据
+}
+
+// ── Helper 函数 ──────────────────────────────
+
+fn gen_id() -> String {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id() as u64;
+    format!("{:x}{:x}", ts, pid)
+}
+
+fn now_ts() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn mod_time(path: &Path) -> i64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// ── Tauri Commands ──────────────────────────
+
+#[tauri::command]
+async fn scan_cursor() -> Result<Vec<AITimelineItem>, String> {
+    let mut items = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let plans_dir = home.join(".cursor").join("plans");
+        if plans_dir.exists() {
+            if let Ok(entries) = std::fs::read_dir(plans_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        items.push(AITimelineItem {
+                            id: gen_id(),
+                            tool: "Cursor".to_string(),
+                            action_type: "plan".to_string(),
+                            timestamp: mod_time(&path),
+                            title: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                            detail: None,
+                            project_path: None,
+                        });
+                    }
+                }
+            }
+        }
+        let tracking_db = home.join(".cursor").join("ai-tracking").join("ai-code-tracking.db");
+        if tracking_db.exists() {
+            items.push(AITimelineItem {
+                id: gen_id(),
+                tool: "Cursor".to_string(),
+                action_type: "db_found".to_string(),
+                timestamp: now_ts(),
+                title: "AI Code Tracking DB 已发现".to_string(),
+                detail: Some(format!("路径: {}", tracking_db.display())),
+                project_path: None,
+            });
+        }
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+async fn scan_codebuddy() -> Result<Vec<AITimelineItem>, String> {
+    let mut items = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let memory_dir = home.join(".codebuddy").join("memory");
+        if memory_dir.exists() {
+            if let Ok(entries) = std::fs::read_dir(&memory_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "md") {
+                        let content = std::fs::read_to_string(&path).unwrap_or_default();
+                        let preview = content.lines().take(2).collect::<Vec<_>>().join(" ");
+                        items.push(AITimelineItem {
+                            id: gen_id(),
+                            tool: "CodeBuddy".to_string(),
+                            action_type: "memory".to_string(),
+                            timestamp: mod_time(&path),
+                            title: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                            detail: Some(preview),
+                            project_path: None,
+                        });
+                    }
+                }
+            }
+        }
+        let automations_db = home
+            .join("Library")
+            .join("Application Support")
+            .join("CodeBuddy CN")
+            .join("automations")
+            .join("automations.db");
+        if automations_db.exists() {
+            items.push(AITimelineItem {
+                id: gen_id(),
+                tool: "CodeBuddy".to_string(),
+                action_type: "automation".to_string(),
+                timestamp: now_ts(),
+                title: "自动化规则数据库已发现".to_string(),
+                detail: Some(format!("路径: {}", automations_db.display())),
+                project_path: None,
+            });
+        }
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+async fn scan_claude() -> Result<Vec<AITimelineItem>, String> {
+    let mut items = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let claude_dir = home.join(".claude");
+        if claude_dir.exists() {
+            let skills_dir = claude_dir.join("skills");
+            if skills_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&skills_dir) {
+                    let skill_count = entries.count();
+                    items.push(AITimelineItem {
+                        id: gen_id(),
+                        tool: "Claude Code".to_string(),
+                        action_type: "skill".to_string(),
+                        timestamp: now_ts(),
+                        title: format!("发现 {} 个技能目录", skill_count),
+                        detail: Some(format!("路径: {}", skills_dir.display())),
+                        project_path: None,
+                    });
+                }
+            }
+        } else {
+            items.push(AITimelineItem {
+                id: gen_id(),
+                tool: "Claude Code".to_string(),
+                action_type: "not_found".to_string(),
+                timestamp: now_ts(),
+                title: "Claude Code 数据目录未找到".to_string(),
+                detail: Some("~/.claude 不存在".to_string()),
+                project_path: None,
+            });
+        }
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+async fn get_tools_status() -> Result<Vec<ToolInfo>, String> {
+    let mut tools = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let cursor_dir = home.join(".cursor");
+        tools.push(ToolInfo {
+            tool_name: "Cursor".to_string(),
+            tool_version: None,
+            data_path: cursor_dir.display().to_string(),
+            status: if cursor_dir.exists() { "found".to_string() } else { "not_found".to_string() },
+            item_count: 0,
+        });
+        let cb_dir = home.join(".codebuddy");
+        tools.push(ToolInfo {
+            tool_name: "CodeBuddy".to_string(),
+            tool_version: None,
+            data_path: cb_dir.display().to_string(),
+            status: if cb_dir.exists() { "found".to_string() } else { "not_found".to_string() },
+            item_count: 0,
+        });
+        let claude_dir = home.join(".claude");
+        tools.push(ToolInfo {
+            tool_name: "Claude Code".to_string(),
+            tool_version: None,
+            data_path: claude_dir.display().to_string(),
+            status: if claude_dir.exists() { "found".to_string() } else { "not_found".to_string() },
+            item_count: 0,
+        });
+    }
+    Ok(tools)
+}
+
+#[tauri::command]
+async fn get_stats() -> Result<Vec<ToolStats>, String> {
+    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
+    let mut stats_map: std::collections::HashMap<String, ToolStats> = std::collections::HashMap::new();
+
+    // Cursor
+    let mut cursor_stats = ToolStats {
+        tool_name: "Cursor".to_string(),
+        session_count: 0,
+        action_count: 0,
+        memory_count: 0,
+        last_active: None,
+    };
+    let cursor_db = home.join(".cursor").join("ai-tracking").join("ai-code-tracking.db");
+    if cursor_db.exists() {
+        let conn = rusqlite::Connection::open_with_flags(
+            &cursor_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).map_err(|e| format!("无法打开 Cursor 数据库: {}", e))?;
+
+        // 会话数：不同 conversationId 的数量
+        if let Ok(count) = conn.query_row(
+            "SELECT COUNT(DISTINCT conversationId) FROM ai_code_hashes WHERE source='composer' AND conversationId != ''",
+            [],
+            |row| row.get::<_, i64>(0)
+        ) {
+            cursor_stats.session_count = count as usize;
+        }
+
+        // 操作记录数：scored_commits 数量
+        if let Ok(count) = conn.query_row(
+            "SELECT COUNT(*) FROM scored_commits",
+            [],
+            |row| row.get::<_, i64>(0)
+        ) {
+            cursor_stats.action_count = count as usize;
+        }
+
+        // 最后活跃时间
+        if let Ok(ts) = conn.query_row(
+            "SELECT MAX(createdAt) FROM ai_code_hashes",
+            [],
+            |row| row.get::<_, i64>(0)
+        ) {
+            cursor_stats.last_active = Some(ts / 1000);
+        }
+    }
+    stats_map.insert("Cursor".to_string(), cursor_stats);
+
+    // CodeBuddy
+    let mut cb_stats = ToolStats {
+        tool_name: "CodeBuddy".to_string(),
+        session_count: 0,
+        action_count: 0,
+        memory_count: 0,
+        last_active: None,
+    };
+    // 记忆条目数
+    let mem_dir = home.join(".codebuddy").join("memery");
+    if mem_dir.exists() {
+        if let Ok(entries) = std::fs::read_dir(&mem_dir) {
+            let md_count = entries
+                .flatten()
+                .filter(|e| {
+                    let p = e.path();
+                    p.is_file() && p.extension().is_some_and(|ext| ext == "md")
+                })
+                .count();
+            cb_stats.memory_count = md_count;
+        }
+    }
+    // 自动化规则 + 运行记录数
+    let auto_db = home.join("Library").join("Application Support")
+        .join("CodeBuddy CN").join("automations").join("automations.db");
+    if auto_db.exists() {
+        let conn = rusqlite::Connection::open_with_flags(
+            &auto_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).map_err(|e| format!("无法打开 CodeBuddy 数据库: {}", e))?;
+
+        if let Ok(count) = conn.query_row(
+            "SELECT COUNT(*) FROM automations",
+            [],
+            |row| row.get::<_, i64>(0)
+        ) {
+            cb_stats.action_count = count as usize;
+        }
+
+        if let Ok(count) = conn.query_row(
+            "SELECT COUNT(*) FROM automation_runs",
+            [],
+            |row| row.get::<_, i64>(0)
+        ) {
+            cb_stats.session_count = count as usize;
+        }
+
+        if let Ok(ts) = conn.query_row(
+            "SELECT MAX(created_at) FROM automation_runs",
+            [],
+            |row| row.get::<_, i64>(0)
+        ) {
+            cb_stats.last_active = Some(ts / 1000);
+        }
+    }
+    stats_map.insert("CodeBuddy".to_string(), cb_stats);
+
+    // Claude Code
+    let mut claude_stats = ToolStats {
+        tool_name: "Claude Code".to_string(),
+        session_count: 0,
+        action_count: 0,
+        memory_count: 0,
+        last_active: None,
+    };
+    let search_dirs = vec![
+        home.join("coding"),
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Projects"),
+        home.join("WorkBuddy"),
+        home.join("Downloads"),
+    ];
+    let mut claude_md_count = 0usize;
+    let mut claude_config_count = 0usize;
+    let mut last_active: Option<i64> = None;
+    for search_dir in &search_dirs {
+        if !search_dir.exists() { continue; }
+        if let Ok(entries) = std::fs::read_dir(search_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() { continue; }
+                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                if name.starts_with('.') || name == "node_modules" { continue; }
+
+                let claude_md = p.join("CLAUDE.md");
+                if claude_md.exists() {
+                    claude_md_count += 1;
+                    let ts = mod_time(&claude_md);
+                    if last_active.map_or(true, |l| ts > l) { last_active = Some(ts); }
+                }
+                let settings = p.join(".claude").join("settings.local.json");
+                if settings.exists() {
+                    claude_config_count += 1;
+                    let ts = mod_time(&settings);
+                    if last_active.map_or(true, |l| ts > l) { last_active = Some(ts); }
+                }
+
+                if let Ok(sub_entries) = std::fs::read_dir(&p) {
+                    for sub_entry in sub_entries.flatten() {
+                        let sp = sub_entry.path();
+                        if !sp.is_dir() { continue; }
+                        let sname = sp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        if sname.starts_with('.') || sname == "node_modules" { continue; }
+
+                        let claude_md_sub = sp.join("CLAUDE.md");
+                        if claude_md_sub.exists() {
+                            claude_md_count += 1;
+                            let ts = mod_time(&claude_md_sub);
+                            if last_active.map_or(true, |l| ts > l) { last_active = Some(ts); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    claude_stats.memory_count = claude_md_count;
+    claude_stats.action_count = claude_config_count;
+    claude_stats.last_active = last_active;
+    stats_map.insert("Claude Code".to_string(), claude_stats);
+
+    Ok(stats_map.into_values().collect())
+}
+
+#[tauri::command]
+async fn open_path(path: String) -> Result<(), String> {
+    let expanded = if path.starts_with("~/") {
+        dirs::home_dir()
+            .map(|h| h.join(&path[2..]).display().to_string())
+            .unwrap_or(path)
+    } else {
+        path
+    };
+    std::process::Command::new("open")
+        .arg(&expanded)
+        .spawn()
+        .map_err(|e| format!("无法打开路径: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn read_file_content(path: String) -> Result<String, String> {
+    let expanded = if path.starts_with("~/") {
+        dirs::home_dir()
+            .map(|h| h.join(&path[2..]).display().to_string())
+            .unwrap_or(path)
+    } else {
+        path
+    };
+    std::fs::read_to_string(&expanded)
+        .map_err(|e| format!("无法读取文件: {}", e))
+}
+
+#[tauri::command]
+async fn save_file_content(path: String, content: String) -> Result<(), String> {
+    let expanded = if path.starts_with("~/") {
+        dirs::home_dir()
+            .map(|h| h.join(&path[2..]).display().to_string())
+            .unwrap_or(path)
+    } else {
+        path
+    };
+    std::fs::write(&expanded, content)
+        .map_err(|e| format!("无法保存文件: {}", e))
+}
+
+#[tauri::command]
+async fn list_dir_contents(path: String) -> Result<Vec<FileInfo>, String> {
+    let expanded = if path.starts_with("~/") {
+        dirs::home_dir()
+            .map(|h| h.join(&path[2..]).display().to_string())
+            .unwrap_or(path)
+    } else {
+        path
+    };
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&expanded) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let metadata = entry.metadata().map_err(|e| format!("读取元数据失败: {}", e)).ok();
+            files.push(FileInfo {
+                name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                path: path.display().to_string(),
+                is_dir: path.is_dir(),
+                size: metadata.as_ref().map(|m| m.len()).unwrap_or(0),
+                modified: metadata.as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64)
+                    .unwrap_or(0),
+            });
+        }
+    }
+    Ok(files)
+}
+
+// ── 操作日志读取 ─────────────────────────────
+
+#[tauri::command]
+async fn get_activity_logs(tool_name: String, limit: Option<usize>) -> Result<Vec<ActivityLog>, String> {
+    let limit = limit.unwrap_or(100);
+    let mut logs: Vec<ActivityLog> = Vec::new();
+    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
+
+    match tool_name.as_str() {
+        "Cursor" => {
+            let db_path = home.join(".cursor").join("ai-tracking").join("ai-code-tracking.db");
+            if db_path.exists() {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                ).map_err(|e| format!("无法打开 Cursor 数据库: {}", e))?;
+
+                // AI 代码追踪记录（按会话分组）
+                let mut stmt = conn.prepare(
+                    "SELECT conversationId, model, COUNT(*) as file_count, 
+                            MIN(createdAt) as first_ts, MAX(createdAt) as last_ts
+                     FROM ai_code_hashes 
+                     WHERE source='composer' AND conversationId != ''
+                     GROUP BY conversationId 
+                     ORDER BY MAX(createdAt) DESC 
+                     LIMIT ?1"
+                ).map_err(|e| format!("SQL 错误: {}", e))?;
+
+                let rows = stmt.query_map(rusqlite::params![limit], |row| {
+                    let conv_id: String = row.get(0)?;
+                    let model: String = row.get(1)?;
+                    let file_count: i64 = row.get(2)?;
+                    let first_ts: i64 = row.get(3)?;
+                    let last_ts: i64 = row.get(4)?;
+                    Ok((conv_id, model, file_count, first_ts, last_ts))
+                }).map_err(|e| format!("查询失败: {}", e))?;
+
+                for row in rows {
+                    let (conv_id, model, file_count, first_ts, last_ts) = row.map_err(|e| format!("行读取失败: {}", e))?;
+                    let ts_secs = first_ts / 1000;
+                    let duration_mins = (last_ts - first_ts) / 60000;
+                    let title = format!("AI 对话 · {} 个文件变更", file_count);
+                    let detail = if duration_mins > 0 {
+                        format!("耗时 {} 分钟", duration_mins)
+                    } else {
+                        "快速操作".to_string()
+                    };
+                    logs.push(ActivityLog {
+                        id: conv_id.clone(),
+                        tool: "Cursor".to_string(),
+                        log_type: "ai_code".to_string(),
+                        title,
+                        detail: Some(detail),
+                        model: Some(model),
+                        project_path: None,
+                        file_path: None,
+                        timestamp: ts_secs,
+                        extra: Some(format!("{{\"file_count\": {}, \"duration_mins\": {}}}", file_count, duration_mins)),
+                    });
+                }
+
+                // 提交评分记录
+                let mut stmt2 = conn.prepare(
+                    "SELECT commitHash, branchName, commitMessage, commitDate, 
+                            v2AiPercentage, composerLinesAdded, humanLinesAdded, scoredAt
+                     FROM scored_commits 
+                     ORDER BY scoredAt DESC 
+                     LIMIT ?1"
+                ).map_err(|e| format!("SQL 错误: {}", e))?;
+
+                let rows2 = stmt2.query_map(rusqlite::params![limit], |row| {
+                    let hash: String = row.get(0)?;
+                    let branch: String = row.get(1)?;
+                    let msg: String = row.get(2)?;
+                    let date: String = row.get(3)?;
+                    let ai_pct: Option<String> = row.get(4)?;
+                    let comp_lines: Option<i64> = row.get(5)?;
+                    let human_lines: Option<i64> = row.get(6)?;
+                    let scored_at: i64 = row.get(7)?;
+                    Ok((hash, branch, msg, date, ai_pct, comp_lines, human_lines, scored_at))
+                }).map_err(|e| format!("查询失败: {}", e))?;
+
+                for row in rows2 {
+                    let (hash, branch, msg, _date, ai_pct, comp_lines, human_lines, scored_at) = row.map_err(|e| format!("行读取失败: {}", e))?;
+                    let short_hash = &hash[..7.min(hash.len())];
+                    let title = format!("提交 {} · {}", short_hash, msg);
+                    let detail = format!("分支: {} | AI 占比: {} | AI 行: {} | 人工行: {}", 
+                        branch,
+                        ai_pct.unwrap_or_else(|| "N/A".to_string()),
+                        comp_lines.unwrap_or(0),
+                        human_lines.unwrap_or(0)
+                    );
+                    logs.push(ActivityLog {
+                        id: format!("commit_{}", hash),
+                        tool: "Cursor".to_string(),
+                        log_type: "commit".to_string(),
+                        title,
+                        detail: Some(detail),
+                        model: None,
+                        project_path: None,
+                        file_path: None,
+                        timestamp: scored_at / 1000,
+                        extra: None,
+                    });
+                }
+
+                // 也获取各项目级 Cursor plans
+                let plans_dir = home.join(".cursor").join("plans");
+                if plans_dir.exists() {
+                    if let Ok(entries) = std::fs::read_dir(&plans_dir) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if p.is_file() && p.extension().is_some_and(|ext| ext == "md") {
+                                let content = std::fs::read_to_string(&p).unwrap_or_default();
+                                let preview = content.lines().take(3).collect::<Vec<_>>().join("\n");
+                                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                logs.push(ActivityLog {
+                                    id: format!("plan_{}", name),
+                                    tool: "Cursor".to_string(),
+                                    log_type: "plan".to_string(),
+                                    title: format!("计划: {}", name),
+                                    detail: Some(preview),
+                                    model: None,
+                                    project_path: None,
+                                    file_path: Some(p.display().to_string()),
+                                    timestamp: mod_time(&p),
+                                    extra: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "CodeBuddy" => {
+            // 记忆文件
+            let mem_dir = home.join(".codebuddy").join("memery"); // 注意原始拼写是 memery 不是 memory
+            if mem_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&mem_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().is_some_and(|ext| ext == "md") {
+                            let content = std::fs::read_to_string(&p).unwrap_or_default();
+                            // 提取标题和预览
+                            let title_line = content.lines().next().unwrap_or("记忆文件").to_string();
+                            let preview = content.lines().take(5).collect::<Vec<_>>().join("\n");
+                            let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            logs.push(ActivityLog {
+                                id: format!("memory_{}", name),
+                                tool: "CodeBuddy".to_string(),
+                                log_type: "memory".to_string(),
+                                title: title_line,
+                                detail: Some(preview),
+                                model: None,
+                                project_path: None,
+                                file_path: Some(p.display().to_string()),
+                                timestamp: mod_time(&p),
+                                extra: None,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 自动化规则数据库
+            let auto_db = home.join("Library").join("Application Support")
+                .join("CodeBuddy CN").join("automations").join("automations.db");
+            if auto_db.exists() {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &auto_db,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                ).map_err(|e| format!("无法打开 CodeBuddy 自动化数据库: {}", e))?;
+
+                // 自动化规则
+                let mut stmt = conn.prepare(
+                    "SELECT id, name, prompt, status, schedule_type, rrule, cwds, created_at 
+                     FROM automations 
+                     ORDER BY created_at DESC 
+                     LIMIT ?1"
+                ).map_err(|e| format!("SQL 错误: {}", e))?;
+
+                let rows = stmt.query_map(rusqlite::params![limit], |row| {
+                    let id: String = row.get(0)?;
+                    let name: String = row.get(1)?;
+                    let prompt: String = row.get(2)?;
+                    let status: String = row.get(3)?;
+                    let schedule_type: String = row.get(4)?;
+                    let rrule: String = row.get(5)?;
+                    let cwds: String = row.get(6)?;
+                    let created_at: i64 = row.get(7)?;
+                    Ok((id, name, prompt, status, schedule_type, rrule, cwds, created_at))
+                }).map_err(|e| format!("查询失败: {}", e))?;
+
+                for row in rows {
+                    let (id, name, prompt, status, schedule_type, rrule, cwds, created_at) = row.map_err(|e| format!("行读取失败: {}", e))?;
+                    let preview = prompt.chars().take(100).collect::<String>();
+                    logs.push(ActivityLog {
+                        id,
+                        tool: "CodeBuddy".to_string(),
+                        log_type: "automation".to_string(),
+                        title: format!("自动化: {}", name),
+                        detail: Some(format!("{} | {}", status, preview)),
+                        model: None,
+                        project_path: Some(cwds),
+                        file_path: None,
+                        timestamp: created_at / 1000,
+                        extra: Some(format!("{{\"schedule_type\": \"{}\", \"rrule\": \"{}\"}}", schedule_type, rrule)),
+                    });
+                }
+
+                // 自动化运行记录
+                let mut stmt2 = conn.prepare(
+                    "SELECT thread_id, automation_id, status, thread_title, source_cwd, result_success, created_at 
+                     FROM automation_runs 
+                     ORDER BY created_at DESC 
+                     LIMIT ?1"
+                ).map_err(|e| format!("SQL 错误: {}", e))?;
+
+                let rows2 = stmt2.query_map(rusqlite::params![limit], |row| {
+                    let thread_id: String = row.get(0)?;
+                    let auto_id: String = row.get(1)?;
+                    let status: String = row.get(2)?;
+                    let title: Option<String> = row.get(3)?;
+                    let cwd: Option<String> = row.get(4)?;
+                    let success: Option<i64> = row.get(5)?;
+                    let created_at: i64 = row.get(6)?;
+                    Ok((thread_id, auto_id, status, title, cwd, success, created_at))
+                }).map_err(|e| format!("查询失败: {}", e))?;
+
+                for row in rows2 {
+                    let (thread_id, auto_id, status, title, cwd, success, created_at) = row.map_err(|e| format!("行读取失败: {}", e))?;
+                    let run_title = title.unwrap_or_else(|| "自动化运行".to_string());
+                    let success_text = match success {
+                        Some(1) => "成功",
+                        Some(0) => "失败",
+                        _ => "未知",
+                    };
+                    logs.push(ActivityLog {
+                        id: thread_id,
+                        tool: "CodeBuddy".to_string(),
+                        log_type: "automation_run".to_string(),
+                        title: format!("运行: {}", run_title),
+                        detail: Some(format!("{} · {}", status, success_text)),
+                        model: None,
+                        project_path: cwd,
+                        file_path: None,
+                        timestamp: created_at / 1000,
+                        extra: Some(format!("{{\"automation_id\": \"{}\"}}", auto_id)),
+                    });
+                }
+            }
+        }
+        "Claude Code" => {
+            // 项目级 CLAUDE.md 文件
+            let search_dirs = vec![
+                home.join("coding"),
+                home.join("Desktop"),
+                home.join("Documents"),
+                home.join("Projects"),
+                home.join("WorkBuddy"),
+                home.join("Downloads"),
+            ];
+
+            for search_dir in &search_dirs {
+                if !search_dir.exists() { continue; }
+                if let Ok(entries) = std::fs::read_dir(search_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if !p.is_dir() { continue; }
+                        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        if name.starts_with('.') || name == "node_modules" { continue; }
+
+                        // 检查 CLAUDE.md
+                        let claude_md = p.join("CLAUDE.md");
+                        if claude_md.exists() {
+                            let content = std::fs::read_to_string(&claude_md).unwrap_or_default();
+                            let preview = content.lines().take(5).collect::<Vec<_>>().join("\n");
+                            logs.push(ActivityLog {
+                                id: format!("claude_md_{}", name),
+                                tool: "Claude Code".to_string(),
+                                log_type: "claude_md".to_string(),
+                                title: format!("项目指令: {}", name),
+                                detail: Some(preview),
+                                model: None,
+                                project_path: Some(p.display().to_string()),
+                                file_path: Some(claude_md.display().to_string()),
+                                timestamp: mod_time(&claude_md),
+                                extra: None,
+                            });
+                        }
+
+                        // 检查 .claude/settings.local.json
+                        let settings = p.join(".claude").join("settings.local.json");
+                        if settings.exists() {
+                            let content = std::fs::read_to_string(&settings).unwrap_or_default();
+                            logs.push(ActivityLog {
+                                id: format!("claude_settings_{}", name),
+                                tool: "Claude Code".to_string(),
+                                log_type: "config".to_string(),
+                                title: format!("项目配置: {}", name),
+                                detail: Some(content.chars().take(200).collect()),
+                                model: None,
+                                project_path: Some(p.display().to_string()),
+                                file_path: Some(settings.display().to_string()),
+                                timestamp: mod_time(&settings),
+                                extra: None,
+                            });
+                        }
+
+                        // 子目录
+                        if let Ok(sub_entries) = std::fs::read_dir(&p) {
+                            for sub_entry in sub_entries.flatten() {
+                                let sp = sub_entry.path();
+                                if !sp.is_dir() { continue; }
+                                let sname = sp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                if sname.starts_with('.') || sname == "node_modules" { continue; }
+
+                                let claude_md_sub = sp.join("CLAUDE.md");
+                                if claude_md_sub.exists() {
+                                    let content = std::fs::read_to_string(&claude_md_sub).unwrap_or_default();
+                                    let preview = content.lines().take(5).collect::<Vec<_>>().join("\n");
+                                    logs.push(ActivityLog {
+                                        id: format!("claude_md_{}_{}", name, sname),
+                                        tool: "Claude Code".to_string(),
+                                        log_type: "claude_md".to_string(),
+                                        title: format!("项目指令: {}/{}", name, sname),
+                                        detail: Some(preview),
+                                        model: None,
+                                        project_path: Some(sp.display().to_string()),
+                                        file_path: Some(claude_md_sub.display().to_string()),
+                                        timestamp: mod_time(&claude_md_sub),
+                                        extra: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // 按时间排序
+    logs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    logs.truncate(limit);
+
+    Ok(logs)
+}
+
+#[tauri::command]
+async fn get_cursor_conversation_files(conversation_id: String) -> Result<Vec<ActivityLog>, String> {
+    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
+    let db_path = home.join(".cursor").join("ai-tracking").join("ai-code-tracking.db");
+    if !db_path.exists() {
+        return Err("Cursor 追踪数据库不存在".to_string());
+    }
+
+    let conn = rusqlite::Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).map_err(|e| format!("无法打开数据库: {}", e))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT hash, source, fileName, fileExtension, model, createdAt 
+         FROM ai_code_hashes 
+         WHERE conversationId = ?1 
+         ORDER BY createdAt ASC"
+    ).map_err(|e| format!("SQL 错误: {}", e))?;
+
+    let rows = stmt.query_map(rusqlite::params![conversation_id], |row| {
+        let hash: String = row.get(0)?;
+        let source: String = row.get(1)?;
+        let file_name: String = row.get(2)?;
+        let ext: Option<String> = row.get(3)?;
+        let model: Option<String> = row.get(4)?;
+        let created_at: i64 = row.get(5)?;
+        Ok((hash, source, file_name, ext, model, created_at))
+    }).map_err(|e| format!("查询失败: {}", e))?;
+
+    let mut logs: Vec<ActivityLog> = Vec::new();
+    for row in rows {
+        let (hash, source, file_name, ext, model, created_at) = row.map_err(|e| format!("行读取失败: {}", e))?;
+        let _short_hash = &hash[..7.min(hash.len())];
+        let title = file_name.clone();
+        let detail = format!("来源: {} | 扩展: {}", source, ext.unwrap_or_else(|| "N/A".to_string()));
+        logs.push(ActivityLog {
+            id: hash,
+            tool: "Cursor".to_string(),
+            log_type: "file_change".to_string(),
+            title,
+            detail: Some(detail),
+            model,
+            project_path: None,
+            file_path: Some(file_name),
+            timestamp: created_at / 1000,
+            extra: Some(format!("{{\"source\": \"{}\"}}", source)),
+        });
+    }
+
+    Ok(logs)
+}
+
+#[tauri::command]
+async fn get_cursor_conversation_detail(conversation_id: String) -> Result<Vec<ConversationMessage>, String> {
+    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
+    let state_db = home.join("Library").join("Application Support")
+        .join("Cursor").join("User").join("globalStorage").join("state.vscdb");
+    if !state_db.exists() {
+        return Err("Cursor state.vscdb 不存在".to_string());
+    }
+
+    let conn = rusqlite::Connection::open_with_flags(
+        &state_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).map_err(|e| format!("无法打开 state.vscdb: {}", e))?;
+
+    // 1. 读取 composerData 获取对话头部（bubbleId 列表）
+    let composer_key = format!("composerData:{}", conversation_id);
+    let headers_json: Option<String> = conn.query_row(
+        "SELECT value FROM cursorDiskKV WHERE key = ?1",
+        rusqlite::params![composer_key],
+        |row| row.get(0),
+    ).ok();
+
+    let mut messages: Vec<ConversationMessage> = Vec::new();
+
+    if let Some(json_str) = headers_json {
+        // 解析 fullConversationHeadersOnly 获取 bubbleId 列表
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            if let Some(headers) = val.get("fullConversationHeadersOnly").and_then(|h| h.as_array()) {
+                for header in headers {
+                    if let Some(bubble_id) = header.get("bubbleId").and_then(|b| b.as_str()) {
+                        let bubble_key = format!("bubbleId:{}:{}", conversation_id, bubble_id);
+                        let bubble_json: Option<String> = conn.query_row(
+                            "SELECT value FROM cursorDiskKV WHERE key = ?1",
+                            rusqlite::params![bubble_key],
+                            |row| row.get(0),
+                        ).ok();
+
+                        if let Some(bj) = bubble_json {
+                            if let Ok(bval) = serde_json::from_str::<serde_json::Value>(&bj) {
+                                let msg_type = bval.get("type").and_then(|t| t.as_i64()).unwrap_or(0) as i32;
+                                let text = bval.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                                let model = bval.get("model").and_then(|m| m.as_str()).map(|s| s.to_string());
+                                let is_agentic = bval.get("isAgentic").and_then(|a| a.as_bool());
+
+                                // 提取关联文件路径
+                                let mut file_paths: Vec<String> = Vec::new();
+                                if let Some(context) = bval.get("codebaseContextChunks").and_then(|c| c.as_array()) {
+                                    for chunk in context {
+                                        if let Some(path) = chunk.get("filePath").and_then(|p| p.as_str()) {
+                                            file_paths.push(path.to_string());
+                                        }
+                                    }
+                                }
+                                // 从 suggestedCodeBlocks 提取文件
+                                if let Some(blocks) = bval.get("suggestedCodeBlocks").and_then(|b| b.as_array()) {
+                                    for block in blocks {
+                                        if let Some(path) = block.get("fileName").and_then(|p| p.as_str()) {
+                                            if !file_paths.contains(&path.to_string()) {
+                                                file_paths.push(path.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                                // 从 fileDiffs 提取文件
+                                if let Some(diffs) = bval.get("fileDiffs").and_then(|d| d.as_array()) {
+                                    for diff in diffs {
+                                        if let Some(path) = diff.get("fileName").and_then(|p| p.as_str()) {
+                                            if !file_paths.contains(&path.to_string()) {
+                                                file_paths.push(path.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !text.is_empty() || !file_paths.is_empty() {
+                                    messages.push(ConversationMessage {
+                                        bubble_id: bubble_id.to_string(),
+                                        msg_type,
+                                        text,
+                                        model,
+                                        is_agentic,
+                                        file_paths,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 如果没有从 composerData 找到，也尝试从 ai_code_hashes 获取文件列表
+    if messages.is_empty() {
+        let tracking_db = home.join(".cursor").join("ai-tracking").join("ai-code-tracking.db");
+        if tracking_db.exists() {
+            if let Ok(conn2) = rusqlite::Connection::open_with_flags(
+                &tracking_db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ) {
+                let mut stmt = conn2.prepare(
+                    "SELECT DISTINCT fileName FROM ai_code_hashes WHERE conversationId = ?1"
+                ).map_err(|e| format!("SQL 错误: {}", e))?;
+                let rows = stmt.query_map(rusqlite::params![conversation_id], |row| {
+                    let name: String = row.get(0)?;
+                    Ok(name)
+                }).map_err(|e| format!("查询失败: {}", e))?;
+                let mut files: Vec<String> = Vec::new();
+                for row in rows {
+                    if let Ok(name) = row {
+                        files.push(name);
+                    }
+                }
+                if !files.is_empty() {
+                    messages.push(ConversationMessage {
+                        bubble_id: "files_only".to_string(),
+                        msg_type: 0,
+                        text: format!("涉及 {} 个文件", files.len()),
+                        model: None,
+                        is_agentic: None,
+                        file_paths: files,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(messages)
+}
+
+// ── 项目级扫描 ─────────────────────────────
+
+fn scan_project_for_tool(project_path: &Path, tool_name: &str) -> Option<ProjectToolData> {
+    let project_name = project_path.file_name()?.to_string_lossy().to_string();
+    let mut data_items: Vec<ProjectDataItem> = Vec::new();
+
+    match tool_name {
+        "Cursor" => {
+            let cursor_dir = project_path.join(".cursor");
+            let cursorrules = project_path.join(".cursorrules");
+            if !cursor_dir.exists() && !cursorrules.exists() {
+                return None;
+            }
+            if cursorrules.exists() {
+                let preview = std::fs::read_to_string(&cursorrules).ok()
+                    .map(|c| c.lines().take(3).collect::<Vec<_>>().join("\n"));
+                data_items.push(ProjectDataItem {
+                    name: ".cursorrules".to_string(),
+                    path: cursorrules.display().to_string(),
+                    item_type: "rules".to_string(),
+                    size: std::fs::metadata(&cursorrules).map(|m| m.len()).unwrap_or(0),
+                    modified: mod_time(&cursorrules),
+                    preview,
+                });
+            }
+            if cursor_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&cursor_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        let item_type = if name == "rules" || name == "prompts" {
+                            "rules".to_string()
+                        } else if name.contains("plan") {
+                            "plan".to_string()
+                        } else {
+                            "other".to_string()
+                        };
+                        let meta = std::fs::metadata(&p).ok();
+                        if p.is_dir() {
+                            // 列出子目录中的文件数
+                            let count = std::fs::read_dir(&p).map(|r| r.count()).unwrap_or(0);
+                            data_items.push(ProjectDataItem {
+                                name: format!("{}/ ({} 文件)", name, count),
+                                path: p.display().to_string(),
+                                item_type,
+                                size: meta.map(|m| m.len()).unwrap_or(0),
+                                modified: mod_time(&p),
+                                preview: None,
+                            });
+                        } else {
+                            let preview = if p.extension().is_some_and(|ext| ext == "md" || ext == "json" || ext == "txt") {
+                                std::fs::read_to_string(&p).ok().map(|c| c.lines().take(2).collect::<Vec<_>>().join("\n"))
+                            } else {
+                                None
+                            };
+                            data_items.push(ProjectDataItem {
+                                name,
+                                path: p.display().to_string(),
+                                item_type,
+                                size: meta.map(|m| m.len()).unwrap_or(0),
+                                modified: mod_time(&p),
+                                preview,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        "CodeBuddy" => {
+            let cb_dir = project_path.join(".codebuddy");
+            if !cb_dir.exists() {
+                return None;
+            }
+            if let Ok(entries) = std::fs::read_dir(&cb_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let item_type = if name.contains("plan") {
+                        "plan".to_string()
+                    } else if name == "settings.local.json" {
+                        "config".to_string()
+                    } else if name == "memory" {
+                        "memory".to_string()
+                    } else {
+                        "other".to_string()
+                    };
+                    let meta = std::fs::metadata(&p).ok();
+                    if p.is_dir() {
+                        let count = std::fs::read_dir(&p).map(|r| r.count()).unwrap_or(0);
+                        data_items.push(ProjectDataItem {
+                            name: format!("{}/ ({} 文件)", name, count),
+                            path: p.display().to_string(),
+                            item_type,
+                            size: meta.map(|m| m.len()).unwrap_or(0),
+                            modified: mod_time(&p),
+                            preview: None,
+                        });
+                    } else {
+                        let preview = if p.extension().is_some_and(|ext| ext == "md" || ext == "json" || ext == "txt") {
+                            std::fs::read_to_string(&p).ok().map(|c| c.lines().take(2).collect::<Vec<_>>().join("\n"))
+                        } else {
+                            None
+                        };
+                        data_items.push(ProjectDataItem {
+                            name,
+                            path: p.display().to_string(),
+                            item_type,
+                            size: meta.map(|m| m.len()).unwrap_or(0),
+                            modified: mod_time(&p),
+                            preview,
+                        });
+                    }
+                }
+            }
+        }
+        "Claude Code" => {
+            let claude_dir = project_path.join(".claude");
+            let claude_md = project_path.join("CLAUDE.md");
+            if !claude_dir.exists() && !claude_md.exists() {
+                return None;
+            }
+            if claude_md.exists() {
+                let preview = std::fs::read_to_string(&claude_md).ok()
+                    .map(|c| c.lines().take(3).collect::<Vec<_>>().join("\n"));
+                data_items.push(ProjectDataItem {
+                    name: "CLAUDE.md".to_string(),
+                    path: claude_md.display().to_string(),
+                    item_type: "claude_md".to_string(),
+                    size: std::fs::metadata(&claude_md).map(|m| m.len()).unwrap_or(0),
+                    modified: mod_time(&claude_md),
+                    preview,
+                });
+            }
+            if claude_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&claude_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        let item_type = if name == "settings.local.json" {
+                            "config".to_string()
+                        } else if name.contains("session") {
+                            "session".to_string()
+                        } else {
+                            "other".to_string()
+                        };
+                        let meta = std::fs::metadata(&p).ok();
+                        if p.is_dir() {
+                            let count = std::fs::read_dir(&p).map(|r| r.count()).unwrap_or(0);
+                            data_items.push(ProjectDataItem {
+                                name: format!("{}/ ({} 文件)", name, count),
+                                path: p.display().to_string(),
+                                item_type,
+                                size: meta.map(|m| m.len()).unwrap_or(0),
+                                modified: mod_time(&p),
+                                preview: None,
+                            });
+                        } else {
+                            let preview = if p.extension().is_some_and(|ext| ext == "md" || ext == "json" || ext == "txt") {
+                                std::fs::read_to_string(&p).ok().map(|c| c.lines().take(2).collect::<Vec<_>>().join("\n"))
+                            } else {
+                                None
+                            };
+                            data_items.push(ProjectDataItem {
+                                name,
+                                path: p.display().to_string(),
+                                item_type,
+                                size: meta.map(|m| m.len()).unwrap_or(0),
+                                modified: mod_time(&p),
+                                preview,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    if data_items.is_empty() {
+        return None;
+    }
+
+    Some(ProjectToolData {
+        project_name,
+        project_path: project_path.display().to_string(),
+        tool_name: tool_name.to_string(),
+        data_items,
+    })
+}
+
+#[tauri::command]
+async fn scan_project_data() -> Result<Vec<ProjectToolData>, String> {
+    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
+
+    // 搜索工作目录
+    let search_dirs = vec![
+        home.join("coding"),
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Projects"),
+        home.join("WorkBuddy"),
+        home.join("Downloads"),
+    ];
+
+    let tools = vec!["Cursor", "CodeBuddy", "Claude Code"];
+    let mut results: Vec<ProjectToolData> = Vec::new();
+
+    for search_dir in &search_dirs {
+        if !search_dir.exists() {
+            continue;
+        }
+        if let Ok(entries) = std::fs::read_dir(search_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                // 跳过隐藏目录和 node_modules
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                if name.starts_with('.') || name == "node_modules" || name == ".Trash" {
+                    continue;
+                }
+                for tool in &tools {
+                    if let Some(data) = scan_project_for_tool(&path, tool) {
+                        results.push(data);
+                    }
+                }
+                // 也扫描一层子目录（如 coding/Paper/PaperforBY）
+                if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                    for sub_entry in sub_entries.flatten() {
+                        let sub_path = sub_entry.path();
+                        if !sub_path.is_dir() {
+                            continue;
+                        }
+                        let sub_name = sub_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        if sub_name.starts_with('.') || sub_name == "node_modules" {
+                            continue;
+                        }
+                        for tool in &tools {
+                            if let Some(data) = scan_project_for_tool(&sub_path, tool) {
+                                results.push(data);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 按修改时间排序（最新的在前）
+    results.sort_by(|a, b| {
+        let a_max = a.data_items.iter().map(|i| i.modified).max().unwrap_or(0);
+        let b_max = b.data_items.iter().map(|i| i.modified).max().unwrap_or(0);
+        b_max.cmp(&a_max)
+    });
+
+    Ok(results)
+}
+
+// ── 入口 ────────────────────────────────────
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .invoke_handler(tauri::generate_handler![
+            scan_cursor,
+            scan_codebuddy,
+            scan_claude,
+            get_tools_status,
+            get_stats,
+            open_path,
+            read_file_content,
+            save_file_content,
+            list_dir_contents,
+            scan_project_data,
+            get_activity_logs,
+            get_cursor_conversation_files,
+            get_cursor_conversation_detail,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

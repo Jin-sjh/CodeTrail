@@ -1,0 +1,63 @@
+export interface ToolInfo {
+  tool_name: string;
+  tool_version: string | null;
+  data_path: string;
+  status: string; // "found" | "not_found" | "error"
+  item_count: number;
+}
+
+export interface ToolStats {
+  tool_name: string;
+  session_count: number;
+  action_count: number;
+  memory_count: number;
+  last_active: number | null;
+}
+
+export interface FileInfo {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified: number;
+}
+
+export interface ProjectToolData {
+  project_name: string;
+  project_path: string;
+  tool_name: string;
+  data_items: ProjectDataItem[];
+}
+
+export interface ProjectDataItem {
+  name: string;
+  path: string;
+  item_type: string; // "config" | "plan" | "rules" | "memory" | "session" | "claude_md" | "other"
+  size: number;
+  modified: number;
+  preview: string | null;
+}
+
+export type TabType = 'dashboard' | 'tools' | 'settings';
+
+export interface ActivityLog {
+  id: string;
+  tool: string;
+  log_type: string;
+  title: string;
+  detail: string | null;
+  model: string | null;
+  project_path: string | null;
+  file_path: string | null;
+  timestamp: number;
+  extra: string | null;
+}
+
+export interface ConversationMessage {
+  bubble_id: string;
+  msg_type: number; // 1=用户, 2=AI
+  text: string;
+  model: string | null;
+  is_agentic: boolean | null;
+  file_paths: string[];
+}
