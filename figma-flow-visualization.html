@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Figma设计稿实现流程图</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 40px 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        h1 {
+            text-align: center;
+            color: white;
+            font-size: 2.5rem;
+            margin-bottom: 50px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.2);
+        }
+
+        .flowchart {
+            display: flex;
+            flex-direction: column;
+            gap: 30px;
+        }
+
+        .step {
+            background: white;
+            border-radius: 16px;
+            padding: 30px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.15);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+            position: relative;
+        }
+
+        .step:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 50px rgba(0,0,0,0.25);
+        }
+
+        .step-header {
+            display: flex;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #f0f0f0;
+        }
+
+        .step-number {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            font-weight: bold;
+            margin-right: 20px;
+            flex-shrink: 0;
+        }
+
+        .step-title {
+            font-size: 1.5rem;
+            color: #333;
+            font-weight: 600;
+        }
+
+        .step-content {
+            margin-left: 70px;
+        }
+
+        .code-block {
+            background: #1e1e1e;
+            color: #d4d4d4;
+            padding: 20px;
+            border-radius: 8px;
+            overflow-x: auto;
+            margin: 15px 0;
+            font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+            font-size: 0.9rem;
+            line-height: 1.6;
+        }
+
+        .code-block .comment {
+            color: #6a9955;
+        }
+
+        .code-block .string {
+            color: #ce9178;
+        }
+
+        .code-block .keyword {
+            color: #569cd6;
+        }
+
+        .code-block .function {
+            color: #dcdcaa;
+        }
+
+        .arrow {
+            text-align: center;
+            color: white;
+            font-size: 2rem;
+            margin: 10px 0;
+            animation: bounce 2s infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+
+        .sub-step {
+            background: #f8f9fa;
+            border-left: 4px solid #667eea;
+            padding: 15px 20px;
+            margin: 15px 0;
+            border-radius: 8px;
+        }
+
+        .sub-step-title {
+            font-weight: 600;
+            color: #667eea;
+            margin-bottom: 10px;
+            font-size: 1.1rem;
+        }
+
+        .info-box {
+            background: #e3f2fd;
+            border-left: 4px solid #2196f3;
+            padding: 15px 20px;
+            margin: 15px 0;
+            border-radius: 8px;
+            color: #1976d2;
+        }
+
+        .success-box {
+            background: #e8f5e9;
+            border-left: 4px solid #4caf50;
+            padding: 15px 20px;
+            margin: 15px 0;
+            border-radius: 8px;
+            color: #2e7d32;
+        }
+
+        @media (max-width: 768px) {
+            .step-content {
+                margin-left: 0;
+                margin-top: 20px;
+            }
+
+            .step-header {
+                flex-direction: column;
+                align-items: flex-start;
+            }
+
+            .step-number {
+                margin-bottom: 15px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎨 Figma设计稿实现流程图</h1>
+
+        <div class="flowchart">
+            <!-- 步骤 1 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">1</div>
+                    <div class="step-title">AI 解析 Figma URL</div>
+                </div>
+                <div class="step-content">
+                    <div class="code-block">
+<span class="comment">// AI 自动提取关键参数</span>
+<span class="keyword">const</span> fileKey = <span class="string">"abc123"</span>;  <span class="comment">// 从 URL 路径提取</span>
+<span class="keyword">const</span> nodeId = <span class="string">"123:456"</span>;  <span class="comment">// 从 ?node-id= 参数提取</span>
+<span class="comment">// 注意: URL 编码是 "123-456"，需要转换为 "123:456"</span>
+                    </div>
+                    <div class="info-box">
+                        <strong>📝 说明：</strong>AI从用户提供的Figma链接中自动提取fileKey和nodeId参数
+                    </div>
+                </div>
+            </div>
+
+            <div class="arrow">↓</div>
+
+            <!-- 步骤 2 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">2</div>
+                    <div class="step-title">AI 调用 get_figma_data 工具</div>
+                </div>
+                <div class="step-content">
+                    <div class="code-block">
+<span class="comment">// MCP 工具调用</span>
+<span class="keyword">await</span> <span class="function">mcp.callTool</span>({
+  name: <span class="string">"get_figma_data"</span>,
+  arguments: {
+    fileKey: <span class="string">"abc123"</span>,
+    nodeId: <span class="string">"123:456"</span>
+  }
+});
+                    </div>
+                </div>
+            </div>
+
+            <div class="arrow">↓</div>
+            <div style="text-align: center; color: white; font-weight: 600;">MCP 协议 (JSON-RPC)</div>
+            <div class="arrow">↓</div>
+
+            <!-- 步骤 3 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">3</div>
+                    <div class="step-title">Figma MCP Server 处理</div>
+                </div>
+                <div class="step-content">
+                    <div class="sub-step">
+                        <div class="sub-step-title">3.1 参数验证 (Zod Schema)</div>
+                        <div class="code-block">
+<span class="comment">// 验证 fileKey 格式 (字母数字)</span>
+<span class="comment">// 验证 nodeId 格式 ("1234:5678")</span>
+                        </div>
+                    </div>
+
+                    <div class="sub-step">
+                        <div class="sub-step-title">3.2 调用 Figma REST API</div>
+                        <div class="code-block">
+GET https://api.figma.com/v1/files/{fileKey}/nodes
+<span class="comment">返回: 完整的 Figma 文档树 (JSON, 极度冗余)</span>
+                        </div>
+                    </div>
+
+                    <div class="sub-step">
+                        <div class="sub-step-title">3.3 数据简化 (Extractors 系统) - 核心步骤！</div>
+                        <div class="code-block">
+<span class="comment">// 遍历整个节点树 (node-walker.ts)</span>
+<span class="comment">// 对每个节点应用 4 个 Extractors:</span>
+- layoutExtractor   (布局)
+- textExtractor     (文本)
+- visualsExtractor  (视觉)
+- componentExtractor (组件)
+<span class="comment">// 全局变量去重 (globalVars)</span>
+<span class="comment">// Token 消耗降低 90%+</span>
+                        </div>
+                    </div>
+
+                    <div class="sub-step">
+                        <div class="sub-step-title">3.4 序列化为 YAML/JSON/Tree</div>
+                        <div class="code-block">
+<span class="comment">// 默认 YAML (人类可读，token 效率高)</span>
+<span class="comment">// 将简化后的数据转换为字符串</span>
+                        </div>
+                    </div>
+
+                    <div class="sub-step">
+                        <div class="sub-step-title">3.5 返回给 AI</div>
+                        <div class="code-block">
+{
+  content: [{
+    type: <span class="string">"text"</span>,
+    text: <span class="string">"- id: 1234:5678\n  name: Button\n ..."</span>
+  }]
+}
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="arrow">↓</div>
+            <div style="text-align: center; color: white; font-weight: 600;">MCP 协议返回</div>
+            <div class="arrow">↓</div>
+
+            <!-- 步骤 4 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">4</div>
+                    <div class="step-title">AI 分析设计数据</div>
+                </div>
+                <div class="step-content">
+                    <div class="code-block">
+<span class="comment">// AI 读取 YAML 格式的设计数据</span>
+<span class="keyword">const</span> designData = <span class="function">parseYaml</span>(response.content[<span class="number">0</span>].text);
+
+<span class="comment">// AI 理解设计结构:</span>
+<span class="comment">// - 哪些是可复用的组件？</span>
+<span class="comment">// - 布局是怎样的？(Flex/Grid)</span>
+<span class="comment">// - 颜色和字体是什么？</span>
+<span class="comment">// - 需要下载哪些图片？</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="arrow">↓</div>
+            <div style="text-align: center; color: white; font-weight: 600;">(如果需要图片)</div>
+            <div class="arrow">↓</div>
+
+            <!-- 步骤 5 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">5</div>
+                    <div class="step-title">AI 调用 download_figma_images</div>
+                </div>
+                <div class="step-content">
+                    <div class="code-block">
+<span class="keyword">await</span> <span class="function">mcp.callTool</span>({
+  name: <span class="string">"download_figma_images"</span>,
+  arguments: {
+    fileKey: <span class="string">"abc123"</span>,
+    nodes: [{
+      nodeId: <span class="string">"7890:1234"</span>,
+      fileName: <span class="string">"icon-home.png"</span>
+    }],
+    localPath: <span class="string">"public/images"</span>
+  }
+});
+                    </div>
+                    <div class="info-box">
+                        <strong>🔄 MCP Server 处理：</strong>
+                        <ol style="margin-top: 10px; margin-left: 20px;">
+                            <li>调用 Figma API 获取图片 URL</li>
+                            <li>下载图片到本地</li>
+                            <li>返回下载结果</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+
+            <div class="arrow">↓</div>
+
+            <!-- 步骤 6 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">6</div>
+                    <div class="step-title">AI 生成代码</div>
+                </div>
+                <div class="step-content">
+                    <div class="code-block">
+<span class="comment">// AI 根据设计数据和图片生成代码</span>
+<span class="keyword">function</span> <span class="function">generateCode</span>(designData, images) {
+  <span class="comment">// 1. 创建组件结构 (基于节点树)</span>
+  <span class="comment">// 2. 应用布局样式 (基于 layout)</span>
+  <span class="comment">// 3. 设置颜色和字体 (基于 fills, textStyle)</span>
+  <span class="comment">// 4. 导入图片资源 (基于下载的图片)</span>
+  <span class="comment">// 5. 添加交互逻辑 (基于 componentProperties)</span>
+}
+                    </div>
+                </div>
+            </div>
+
+            <div class="arrow">↓</div>
+
+            <!-- 最终输出 -->
+            <div class="step">
+                <div class="step-header">
+                    <div class="step-number">✓</div>
+                    <div class="step-title">最终输出</div>
+                </div>
+                <div class="step-content">
+                    <div class="code-block">
+<span class="comment">// Button.tsx</span>
+<span class="keyword">export const</span> <span class="function">Button</span> = ({ children, variant }) => (
+  &lt;button className={variant}&gt;
+    {children}
+  &lt;/button&gt;
+);
+
+<span class="comment">// Button.css</span>
+.<span class="function">button</span> {
+  <span class="keyword">display</span>: flex;
+  <span class="keyword">padding</span>: <span class="number">24</span>px;
+  <span class="keyword">background</span>: <span class="string">#1890FF</span>;
+  <span class="keyword">border-radius</span>: <span class="number">8</span>px;
+}
+                    </div>
+                    <div class="success-box">
+                        <strong>🎉 完成！</strong> 代码已生成，可以直接使用
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 添加交互效果
+        document.querySelectorAll('.step').forEach(step => {
+            step.addEventListener('click', function() {
+                this.style.transform = 'scale(1.02)';
+                setTimeout(() => {
+                    this.style.transform = '';
+                }, 200);
+            });
+        });
+    </script>
+</body>
+</html>

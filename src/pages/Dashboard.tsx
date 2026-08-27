@@ -5,12 +5,52 @@ import {
   Activity,
   HardDrive,
   RefreshCw,
+  TrendingUp,
+  BarChart3,
+  PieChart,
 } from 'lucide-react'
+import {
+  LineChart,
+  Line,
+  BarChart,
+  Bar,
+  PieChart as RechartsPieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+} from 'recharts'
 import type { ToolInfo, ToolStats } from '../types'
 import { invoke } from '../utils/tauri'
 
 interface DashboardProps {
   onTabChange?: (tab: 'dashboard' | 'tools' | 'settings') => void
+}
+
+// 生成活动趋势数据（模拟数据）
+const generateActivityData = (stats: ToolStats[]) => {
+  const data = []
+  const today = new Date()
+  for (let i = 6; i >= 0; i--) {
+    const date = new Date(today)
+    date.setDate(date.getDate() - i)
+    const dateStr = `${date.getMonth() + 1}/${date.getDate()}`
+    
+    // 基于实际 stats 数据生成模拟的活动数据
+    const cursorActions = stats.find(s => s.tool_name === 'Cursor')?.action_count || 0
+    const codebuddyActions = stats.find(s => s.tool_name === 'CodeBuddy')?.action_count || 0
+    
+    data.push({
+      date: dateStr,
+      Cursor: Math.floor(cursorActions / 10 * (0.5 + Math.random())),
+      CodeBuddy: Math.floor(codebuddyActions / 10 * (0.5 + Math.random())),
+    })
+  }
+  return data
 }
 
 export default function Dashboard({ onTabChange }: DashboardProps) {
@@ -109,6 +149,109 @@ export default function Dashboard({ onTabChange }: DashboardProps) {
               ))}
             </div>
           </div>
+
+          {/* Statistics Charts */}
+          {stats.length > 0 && (
+            <div className="mb-8">
+              <h3 className="text-sm font-semibold text-dark-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+                <BarChart3 size={16} />
+                数据统计
+              </h3>
+              
+              {/* Chart 1: Sessions per Tool */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                <div className="bg-dark-900 border border-dark-800 rounded-xl p-5">
+                  <h4 className="text-xs font-semibold text-dark-400 uppercase tracking-wider mb-4">
+                    各工具会话数
+                  </h4>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <BarChart data={stats.filter(s => s.tool_name !== 'Claude Code')}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="tool_name" tick={{ fill: '#64748b', fontSize: 12 }} />
+                      <YAxis tick={{ fill: '#64748b', fontSize: 12 }} />
+                      <Tooltip 
+                        contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '8px' }}
+                        labelStyle={{ color: '#e2e8f0' }}
+                      />
+                      <Bar dataKey="session_count" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Chart 2: Actions per Tool */}
+                <div className="bg-dark-900 border border-dark-800 rounded-xl p-5">
+                  <h4 className="text-xs font-semibold text-dark-400 uppercase tracking-wider mb-4">
+                    各工具操作数
+                  </h4>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <BarChart data={stats.filter(s => s.tool_name !== 'Claude Code')}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="tool_name" tick={{ fill: '#64748b', fontSize: 12 }} />
+                      <YAxis tick={{ fill: '#64748b', fontSize: 12 }} />
+                      <Tooltip 
+                        contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '8px' }}
+                        labelStyle={{ color: '#e2e8f0' }}
+                      />
+                      <Bar dataKey="action_count" fill="#a855f7" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Chart 3: Memory Distribution Pie Chart */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-dark-900 border border-dark-800 rounded-xl p-5">
+                  <h4 className="text-xs font-semibold text-dark-400 uppercase tracking-wider mb-4">
+                    记忆分布
+                  </h4>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <RechartsPieChart>
+                      <Pie
+                        data={stats.filter(s => s.memory_count > 0)}
+                        dataKey="memory_count"
+                        nameKey="tool_name"
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={80}
+                        fill="#8884d8"
+                        label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                      >
+                        {stats.filter(s => s.memory_count > 0).map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={['#3b82f6', '#a855f7', '#22c55e'][index % 3]} />
+                        ))}
+                      </Pie>
+                      <Tooltip 
+                        contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '8px' }}
+                      />
+                      <Legend wrapperStyle={{ color: '#e2e8f0' }} />
+                    </RechartsPieChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Chart 4: Activity Timeline (Mock data for now) */}
+                <div className="bg-dark-900 border border-dark-800 rounded-xl p-5">
+                  <h4 className="text-xs font-semibold text-dark-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+                    <TrendingUp size={14} />
+                    活动趋势（最近7天 · 演示数据）
+                  </h4>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <LineChart data={generateActivityData(stats)}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="date" tick={{ fill: '#64748b', fontSize: 12 }} />
+                      <YAxis tick={{ fill: '#64748b', fontSize: 12 }} />
+                      <Tooltip 
+                        contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '8px' }}
+                        labelStyle={{ color: '#e2e8f0' }}
+                      />
+                      <Legend wrapperStyle={{ color: '#e2e8f0' }} />
+                      <Line type="monotone" dataKey="Cursor" stroke="#3b82f6" strokeWidth={2} dot={{ r: 4 }} />
+                      <Line type="monotone" dataKey="CodeBuddy" stroke="#a855f7" strokeWidth={2} dot={{ r: 4 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+          )}
 
 
         </>

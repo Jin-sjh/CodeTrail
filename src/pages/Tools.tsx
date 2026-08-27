@@ -26,6 +26,8 @@ import {
   Edit3,
   User,
   Copy,
+  Search,
+  Download,
 } from 'lucide-react'
 import type { ToolInfo, ProjectToolData, ProjectDataItem, FileInfo, ActivityLog, ConversationMessage } from '../types'
 import { invoke } from '../utils/tauri'
@@ -40,9 +42,11 @@ export default function Tools() {
 
   // 操作日志
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([])
+  const [filteredLogs, setFilteredLogs] = useState<ActivityLog[]>([])
   const [logsLoading, setLogsLoading] = useState(false)
   const [selectedLogTool, setSelectedLogTool] = useState<string | null>(null)
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null)
+  const [searchTerm, setSearchTerm] = useState('')
 
   // 文件浏览状态
   const [viewMode, setViewMode] = useState<ViewMode>('overview')
@@ -59,9 +63,153 @@ export default function Tools() {
   const [currentConversation, setCurrentConversation] = useState<string | null>(null)
   const [conversationMessages, setConversationMessages] = useState<ConversationMessage[]>([])
   const [convLoading, setConvLoading] = useState(false)
+  const [convError, setConvError] = useState<string | null>(null)
   const [selectedLog, setSelectedLog] = useState<ActivityLog | null>(null)
 
   const editorRef = useRef<HTMLTextAreaElement>(null)
+
+  const hasUnsavedChanges = fileContent !== originalContent
+
+  // 导出功能
+  const exportLogs = async (format: 'json' | 'csv') => {
+    if (activityLogs.length === 0) {
+      alert('没有可导出的数据')
+      return
+    }
+
+    try {
+      let content: string
+      let filename: string
+      let mimeType: string
+
+      if (format === 'json') {
+        content = JSON.stringify(activityLogs, null, 2)
+        filename = `codetrail_logs_${new Date().toISOString().slice(0, 10)}.json`
+        mimeType = 'application/json'
+      } else {
+        // CSV format - 正确处理特殊字符
+        const escapeCsv = (field: string): string => {
+          if (field == null) return '""'
+          const str = String(field)
+          // 如果包含逗号、双引号、换行符，用双引号包裹，内部双引号转义为两个双引号
+          if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
+            return '"' + str.replace(/"/g, '""') + '"'
+          }
+          return '"' + str + '"'
+        }
+        const headers = ['id', 'tool', 'log_type', 'title', 'detail', 'model', 'project_path', 'file_path', 'timestamp']
+        const csvRows = [
+          headers.map(escapeCsv).join(','),
+          ...activityLogs.map(log => [
+            log.id,
+            log.tool,
+            log.log_type,
+            log.title || '',
+            log.detail || '',
+            log.model || '',
+            log.project_path || '',
+            log.file_path || '',
+            log.timestamp
+          ].map(v => escapeCsv(String(v))).join(','))
+        ]
+        content = csvRows.join('\r\n')
+        filename = `codetrail_logs_${new Date().toISOString().slice(0, 10)}.csv`
+        mimeType = 'text/csv'
+      }
+
+      // 使用浏览器下载 API (在 Tauri 中也能工作)
+      const blob = new Blob([content], { type: mimeType })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      
+      alert(`导出成功！文件已下载: ${filename}`)
+    } catch (e) {
+      console.error('导出失败:', e)
+      alert(`导出失败: ${e}`)
+    }
+  }
+
+  // 检测文件语言类型
+  const getLanguageFromPath = (path: string): string => {
+    const ext = path.split('.').pop()?.toLowerCase() || ''
+    const langMap: Record<string, string> = {
+      'js': 'javascript',
+      'jsx': 'javascript',
+      'ts': 'typescript',
+      'tsx': 'typescript',
+      'py': 'python',
+      'rs': 'rust',
+      'go': 'go',
+      'java': 'java',
+      'c': 'c',
+      'cpp': 'cpp',
+      'h': 'c',
+      'hpp': 'cpp',
+      'css': 'css',
+      'scss': 'scss',
+      'html': 'html',
+      'xml': 'xml',
+      'json': 'json',
+      'md': 'markdown',
+      'sql': 'sql',
+      'sh': 'bash',
+      'bash': 'bash',
+      'yml': 'yaml',
+      'yaml': 'yaml',
+      'toml': 'toml',
+    }
+    return langMap[ext] || 'text'
+  }
+
+  // 简单语法高亮（基础版本）
+  const highlightCode = (code: string, language: string): string => {
+    // 转义 HTML
+    const escapeHtml = (str: string): string => {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;')
+    }
+    
+    let highlighted = escapeHtml(code)
+    
+    // 基础语法高亮规则
+    if (['javascript', 'typescript', 'jsx', 'tsx'].includes(language)) {
+      // 关键字
+      highlighted = highlighted.replace(/\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|new|this|class|extends|import|export|from|async|await|try|catch|finally|throw|typeof|instanceof|in|of|null|undefined|true|false)\b/g, '<span class="text-purple-400">$1</span>')
+      // 字符串
+      highlighted = highlighted.replace(/(["'])(?:(?=(\\?))\2.)*?\1/g, '<span class="text-emerald-400">$&</span>')
+      // 注释
+      highlighted = highlighted.replace(/\/\/.*$/gm, '<span class="text-dark-500">$&</span>')
+      // 数字
+      highlighted = highlighted.replace(/\b(\d+\.?\d*)\b/g, '<span class="text-amber-400">$1</span>')
+    } else if (language === 'python') {
+      // Python 关键字
+      highlighted = highlighted.replace(/\b(def|class|return|if|elif|else|for|while|import|from|as|try|except|finally|with|lambda|pass|break|continue|True|False|None|and|or|not|in|is)\b/g, '<span class="text-purple-400">$1</span>')
+      // 字符串
+      highlighted = highlighted.replace(/(["'])(?:(?=(\\?))\2.)*?\1/g, '<span class="text-emerald-400">$&</span>')
+      // 注释
+      highlighted = highlighted.replace(/#.*$/gm, '<span class="text-dark-500">$&</span>')
+    } else if (language === 'rust') {
+      // Rust 关键字
+      highlighted = highlighted.replace(/\b(let|mut|fn|return|if|else|for|while|loop|match|pub|struct|enum|impl|trait|use|mod|const|static|self|Super|super|crate|where|async|await|move|ref)\b/g, '<span class="text-purple-400">$1</span>')
+      // 字符串
+      highlighted = highlighted.replace(/(["'])(?:(?=(\\?))\2.)*?\1/g, '<span class="text-emerald-400">$&</span>')
+      // 注释
+      highlighted = highlighted.replace(/\/\/.*$/gm, '<span class="text-dark-500">$&</span>')
+      highlighted = highlighted.replace(/\/\*[\s\S]*?\*\//g, '<span class="text-dark-500">$&</span>')
+    }
+    
+    return highlighted
+  }
 
   const load = async () => {
     setLoading(true)
@@ -81,17 +229,58 @@ export default function Tools() {
   const loadActivityLogs = async (toolName: string) => {
     setLogsLoading(true)
     setSelectedLogTool(toolName)
+    setSearchTerm('') // 重置搜索
     try {
       const logs = await invoke('get_activity_logs', { toolName, limit: 200 }) as ActivityLog[]
       setActivityLogs(logs)
+      setFilteredLogs(logs)
     } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e)
       console.error(e)
+      alert(`加载操作日志失败：${msg}`)
       setActivityLogs([])
+      setFilteredLogs([])
     }
     setLogsLoading(false)
   }
 
+  // 搜索过滤
+  useEffect(() => {
+    if (!searchTerm.trim()) {
+      setFilteredLogs(activityLogs)
+      return
+    }
+    const term = searchTerm.toLowerCase()
+    const filtered = activityLogs.filter(log => 
+      log.title.toLowerCase().includes(term) ||
+      (log.detail && log.detail.toLowerCase().includes(term)) ||
+      log.log_type.toLowerCase().includes(term) ||
+      (log.model && log.model.toLowerCase().includes(term)) ||
+      (log.project_path && log.project_path.toLowerCase().includes(term)) ||
+      (log.file_path && log.file_path.toLowerCase().includes(term))
+    )
+    setFilteredLogs(filtered)
+  }, [searchTerm, activityLogs])
+
   useEffect(() => { load() }, [])
+
+  // 键盘快捷键
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Cmd+S 或 Ctrl+S 保存
+      if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+        e.preventDefault()
+        if (isEditing && hasUnsavedChanges && currentFilePath) {
+          handleSaveFile()
+        } else if (!isEditing) {
+          // 如果不在编辑模式，显示提示
+          alert('请先点击"编辑"按钮进入编辑模式')
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isEditing, hasUnsavedChanges, currentFilePath])
 
   const handleOpenPath = async (path: string) => {
     try { await invoke('open_path', { path }) } catch (e) { console.error(e) }
@@ -108,7 +297,9 @@ export default function Tools() {
       }))
       setViewMode('file-browser')
     } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e)
       console.error(e)
+      alert(`无法读取目录：${msg}`)
       setDirFiles([])
     }
     setDirLoading(false)
@@ -125,7 +316,9 @@ export default function Tools() {
       setOriginalContent(content)
       setViewMode('file-content')
     } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e)
       console.error(e)
+      alert(`无法读取文件：${msg}`)
       setFileContent('无法读取文件内容')
       setOriginalContent(null)
       setViewMode('file-content')
@@ -140,7 +333,9 @@ export default function Tools() {
       setOriginalContent(fileContent)
       setIsEditing(false)
     } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e)
       console.error('保存失败', e)
+      alert(`保存失败：${msg}`)
     }
     setSaving(false)
   }
@@ -164,12 +359,17 @@ export default function Tools() {
     setCurrentConversation(conversationId)
     setConvLoading(true)
     setConversationMessages([])
+    setConvError(null)
     try {
       const msgs = await invoke('get_cursor_conversation_detail', { conversationId }) as ConversationMessage[]
       setConversationMessages(msgs)
       setViewMode('conversation-files')
     } catch (e) {
-      console.error(e)
+      console.error('加载对话详情失败:', e)
+      const errorMsg = typeof e === 'string' ? e : '加载对话详情时发生未知错误'
+      setConvError(errorMsg)
+      // 显示错误提示
+      alert(errorMsg)
     }
     setConvLoading(false)
   }
@@ -327,8 +527,6 @@ export default function Tools() {
     },
   }
 
-  const hasUnsavedChanges = fileContent !== originalContent
-
   // ── 文件内容视图（可编辑） ──
   if (viewMode === 'file-content' && currentFilePath) {
     return (
@@ -406,9 +604,21 @@ export default function Tools() {
               spellCheck={false}
             />
           ) : (
-            <pre className="p-4 text-xs text-dark-300 font-mono overflow-x-auto max-h-[70vh] whitespace-pre-wrap break-words leading-relaxed">
-              {fileContent || '加载中...'}
-            </pre>
+            <div className="overflow-x-auto max-h-[70vh]">
+              {currentFilePath && (
+                <div className="px-4 py-1 border-b border-dark-800 bg-dark-900/30">
+                  <span className="text-[10px] text-dark-600">{getLanguageFromPath(currentFilePath)}</span>
+                </div>
+              )}
+              <pre 
+                className="p-4 text-xs font-mono overflow-x-auto max-h-[70vh] whitespace-pre break-words leading-relaxed"
+                dangerouslySetInnerHTML={{ 
+                  __html: currentFilePath 
+                    ? highlightCode(fileContent || '加载中...', getLanguageFromPath(currentFilePath))
+                    : (fileContent || '加载中...')
+                }}
+              />
+            </div>
           )}
         </div>
       </div>
@@ -478,7 +688,12 @@ export default function Tools() {
     return (
       <div className="p-8 max-w-4xl mx-auto animate-fade-in">
         <div className="flex items-center gap-3 mb-6">
-          <button onClick={() => { setViewMode('activity'); setCurrentConversation(null); setConversationMessages([]) }}
+          <button onClick={() => { 
+            setViewMode('activity'); 
+            setCurrentConversation(null); 
+            setConversationMessages([]);
+            setConvError(null);
+          }}
             className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors">
             <ArrowLeft size={16} />
           </button>
@@ -492,6 +707,22 @@ export default function Tools() {
         {convLoading ? (
           <div className="flex items-center justify-center py-20 text-dark-500">
             <RefreshCw size={18} className="animate-spin mr-2" />加载对话内容...
+          </div>
+        ) : convError ? (
+          <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-6 animate-fade-in">
+            <div className="flex items-start gap-3">
+              <XCircle size={20} className="text-red-400 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-sm font-bold text-red-400 mb-2">加载对话详情失败</h3>
+                <p className="text-xs text-dark-300 whitespace-pre-wrap leading-relaxed">{convError}</p>
+                <button
+                  onClick={() => { setConvError(null); setViewMode('activity') }}
+                  className="mt-4 px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-400 text-xs rounded-lg transition-colors"
+                >
+                  返回操作日志
+                </button>
+              </div>
+            </div>
           </div>
         ) : conversationMessages.length === 0 ? (
           <div className="text-center py-20 text-dark-500">
@@ -632,29 +863,80 @@ export default function Tools() {
       <div className="p-8 max-w-4xl mx-auto animate-fade-in">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
-            <button onClick={() => { setViewMode('overview'); setSelectedLogTool(null); setActivityLogs([]); setExpandedLogId(null) }}
+            <button onClick={() => { setViewMode('overview'); setSelectedLogTool(null); setActivityLogs([]); setFilteredLogs([]); setExpandedLogId(null); setSearchTerm('') }}
               className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors">
               <ArrowLeft size={16} />
             </button>
             <Activity size={20} className="text-blue-400" />
             <div>
               <h2 className="text-lg font-bold text-dark-50">{selectedLogTool} · 操作日志</h2>
-              <p className="text-dark-400 text-xs">{activityLogs.length} 条记录</p>
+              <p className="text-dark-400 text-xs">{activityLogs.length} 条记录{searchTerm && ` · 筛选后 ${filteredLogs.length} 条`}</p>
             </div>
           </div>
-          <button onClick={() => { if (selectedLogTool) loadActivityLogs(selectedLogTool) }}
-            className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 transition-colors">
-            <RefreshCw size={14} className={logsLoading ? 'animate-spin' : ''} />
-          </button>
+          <div className="flex items-center gap-2">
+            {/* 导出按钮 */}
+            {activityLogs.length > 0 && (
+              <>
+                <button
+                  onClick={() => exportLogs('json')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors"
+                  title="导出为 JSON"
+                >
+                  <Download size={14} /> JSON
+                </button>
+                <button
+                  onClick={() => exportLogs('csv')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors"
+                  title="导出为 CSV"
+                >
+                  <Download size={14} /> CSV
+                </button>
+              </>
+            )}
+            <button onClick={() => { if (selectedLogTool) loadActivityLogs(selectedLogTool) }}
+              className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 transition-colors">
+              <RefreshCw size={14} className={logsLoading ? 'animate-spin' : ''} />
+            </button>
+          </div>
         </div>
+
+        {/* 搜索栏 */}
+        <div className="mb-4">
+          <div className="relative">
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="搜索操作日志... (标题、详情、类型、模型、路径)"
+              className="w-full px-4 py-2.5 pl-10 bg-dark-900 border border-dark-800 rounded-lg text-sm text-dark-200 
+                         placeholder-dark-600 focus:outline-none focus:border-blue-500/50 transition-colors"
+            />
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-dark-600" />
+            {searchTerm && (
+              <button
+                onClick={() => setSearchTerm('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-dark-600 hover:text-dark-400 transition-colors"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+        <p className="text-[10px] text-dark-600 mt-1.5 ml-1">支持纯文本搜索</p>
 
         {logsLoading ? (
           <div className="flex items-center justify-center py-20 text-dark-500"><RefreshCw size={18} className="animate-spin mr-2" />加载中...</div>
         ) : activityLogs.length === 0 ? (
           <div className="text-center py-20 text-dark-500"><Activity size={32} className="mx-auto mb-3 opacity-30" /><p>未找到操作记录</p></div>
+        ) : filteredLogs.length === 0 ? (
+          <div className="text-center py-20 text-dark-500">
+            <Search size={32} className="mx-auto mb-3 opacity-30" />
+            <p>未找到匹配的记录</p>
+            <p className="text-xs mt-1">尝试使用不同的关键词搜索</p>
+          </div>
         ) : (
           <div className="space-y-1">
-            {activityLogs.map(log => {
+            {filteredLogs.map(log => {
               const clickable = isLogClickable(log)
               const isExpanded = expandedLogId === log.id
               return (

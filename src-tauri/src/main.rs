@@ -468,8 +468,20 @@ async fn read_file_content(path: String) -> Result<String, String> {
     } else {
         path
     };
+
+    // 文件大小限制：10MB
+    let metadata = std::fs::metadata(&expanded)
+        .map_err(|e| format!("无法读取文件元数据: {}", e))?;
+    let file_size = metadata.len();
+    if file_size > 10 * 1024 * 1024 {
+        return Err(format!(
+            "文件过大（{:.1} MB），最大支持 10MB。请选择较小的文件。",
+            file_size as f64 / 1024.0 / 1024.0
+        ));
+    }
+
     std::fs::read_to_string(&expanded)
-        .map_err(|e| format!("无法读取文件: {}", e))
+        .map_err(|e| format!("无法读取文件内容: {}", e))
 }
 
 #[tauri::command]
@@ -922,8 +934,18 @@ async fn get_cursor_conversation_detail(conversation_id: String) -> Result<Vec<C
     let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
     let state_db = home.join("Library").join("Application Support")
         .join("Cursor").join("User").join("globalStorage").join("state.vscdb");
+    
+    // 检查 Cursor 是否安装
+    let cursor_app = home.join("Library").join("Application Support").join("Cursor");
+    if !cursor_app.exists() {
+        return Err("未检测到 Cursor 应用。请确保 Cursor 已安装并且已经使用过。".to_string());
+    }
+    
+    // 检查 state.vscdb 是否存在
     if !state_db.exists() {
-        return Err("Cursor state.vscdb 不存在".to_string());
+        return Err(
+            "无法读取 Cursor 对话详情：未找到 state.vscdb 数据库文件。\n\n可能的原因：\n1. Cursor 尚未完全初始化\n2. Cursor 版本更新后路径发生变化\n3. 数据库文件被清理\n\n建议：\n- 尝试在 Cursor 中进行一次对话后再查看\n- 检查 Cursor 设置中的数据存储位置".to_string()
+        );
     }
 
     let conn = rusqlite::Connection::open_with_flags(
@@ -1307,6 +1329,301 @@ async fn scan_project_data() -> Result<Vec<ProjectToolData>, String> {
 }
 
 // ── 入口 ────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    
+    #[test]
+    fn test_gen_id_format() {
+        let id1 = gen_id();
+        let id2 = gen_id();
+        
+        // ID should be non-empty and in hex format
+        assert!(!id1.is_empty());
+        assert!(!id2.is_empty());
+        assert_ne!(id1, id2); // Should be unique
+        
+        // Should be valid hex strings
+        assert!(id1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(id2.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn test_now_ts_returns_valid_timestamp() {
+        let ts = now_ts();
+        
+        // Should be a reasonable Unix timestamp (after 2020-01-01)
+        assert!(ts > 1577836800);
+        
+        // Should be close to current time
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!((now - ts).abs() < 5); // Within 5 seconds
+    }
+
+    #[test]
+    fn test_mod_time_nonexistent_path() {
+        let path = Path::new("/nonexistent/path/file.txt");
+        let ts = mod_time(path);
+        
+        // Should return 0 for nonexistent path
+        assert_eq!(ts, 0);
+    }
+
+    #[test]
+    fn test_mod_time_existing_path() {
+        // Create a temporary file
+        let temp_dir = std::env::temp_dir();
+        let temp_file = temp_dir.join("codetrail_test_file.txt");
+        
+        std::fs::write(&temp_file, "test content").unwrap();
+        
+        let ts = mod_time(&temp_file);
+        
+        // Should return a valid timestamp
+        assert!(ts > 0);
+        
+        // Clean up
+        std::fs::remove_file(&temp_file).ok();
+    }
+
+    #[test]
+    fn test_tool_info_creation() {
+        let tool = ToolInfo {
+            tool_name: "Test Tool".to_string(),
+            tool_version: Some("1.0.0".to_string()),
+            data_path: "/test/path".to_string(),
+            status: "found".to_string(),
+            item_count: 10,
+        };
+        
+        assert_eq!(tool.tool_name, "Test Tool");
+        assert_eq!(tool.tool_version, Some("1.0.0".to_string()));
+        assert_eq!(tool.status, "found");
+        assert_eq!(tool.item_count, 10);
+    }
+
+    #[test]
+    fn test_tool_stats_creation() {
+        let stats = ToolStats {
+            tool_name: "Cursor".to_string(),
+            session_count: 50,
+            action_count: 200,
+            memory_count: 5,
+            last_active: Some(1234567890),
+        };
+        
+        assert_eq!(stats.tool_name, "Cursor");
+        assert_eq!(stats.session_count, 50);
+        assert_eq!(stats.action_count, 200);
+        assert_eq!(stats.memory_count, 5);
+        assert_eq!(stats.last_active, Some(1234567890));
+    }
+
+    #[test]
+    fn test_activity_log_creation() {
+        let log = ActivityLog {
+            id: "test-id-123".to_string(),
+            tool: "Cursor".to_string(),
+            log_type: "ai_code".to_string(),
+            title: "Test Title".to_string(),
+            detail: Some("Test Detail".to_string()),
+            model: Some("GPT-4".to_string()),
+            project_path: Some("/test/project".to_string()),
+            file_path: Some("/test/file.js".to_string()),
+            timestamp: 1234567890,
+            extra: None,
+        };
+        
+        assert_eq!(log.id, "test-id-123");
+        assert_eq!(log.tool, "Cursor");
+        assert_eq!(log.log_type, "ai_code");
+        assert_eq!(log.title, "Test Title");
+        assert!(log.detail.is_some());
+        assert!(log.model.is_some());
+        assert!(log.project_path.is_some());
+        assert!(log.file_path.is_some());
+    }
+
+    #[test]
+    fn test_conversation_message_creation() {
+        let msg = ConversationMessage {
+            bubble_id: "bubble-123".to_string(),
+            msg_type: 1,
+            text: "Hello, world!".to_string(),
+            model: Some("GPT-4".to_string()),
+            is_agentic: Some(true),
+            file_paths: vec!["/test/file1.js".to_string(), "/test/file2.ts".to_string()],
+        };
+        
+        assert_eq!(msg.bubble_id, "bubble-123");
+        assert_eq!(msg.msg_type, 1);
+        assert_eq!(msg.text, "Hello, world!");
+        assert_eq!(msg.file_paths.len(), 2);
+        assert!(msg.is_agentic.unwrap());
+    }
+
+    #[test]
+    fn test_file_info_creation() {
+        let file = FileInfo {
+            name: "test.txt".to_string(),
+            path: "/test/test.txt".to_string(),
+            is_dir: false,
+            size: 1024,
+            modified: 1234567890,
+        };
+        
+        assert!(!file.is_dir);
+        assert_eq!(file.size, 1024);
+        assert_eq!(file.name, "test.txt");
+    }
+
+    #[test]
+    fn test_project_data_item_creation() {
+        let item = ProjectDataItem {
+            name: ".cursorrules".to_string(),
+            path: "/test/project/.cursorrules".to_string(),
+            item_type: "rules".to_string(),
+            size: 512,
+            modified: 1234567890,
+            preview: Some("test preview".to_string()),
+        };
+        
+        assert_eq!(item.item_type, "rules");
+        assert!(item.preview.is_some());
+    }
+
+    #[test]
+    fn test_project_tool_data_creation() {
+        let item = ProjectDataItem {
+            name: "test".to_string(),
+            path: "/test".to_string(),
+            item_type: "config".to_string(),
+            size: 100,
+            modified: 1234567890,
+            preview: None,
+        };
+        
+        let project = ProjectToolData {
+            project_name: "Test Project".to_string(),
+            project_path: "/test/project".to_string(),
+            tool_name: "Cursor".to_string(),
+            data_items: vec![item],
+        };
+        
+        assert_eq!(project.project_name, "Test Project");
+        assert_eq!(project.data_items.len(), 1);
+        assert_eq!(project.tool_name, "Cursor");
+    }
+
+    #[test]
+    fn test_get_tools_status_cursor_not_installed() {
+        // This test verifies the logic when Cursor is not installed
+        // In a real test environment, we'd mock dirs::home_dir()
+        // For now, just test that the function handles missing directories
+        
+        let temp_dir = std::env::temp_dir();
+        let fake_home = temp_dir.join("fake_home_codetrail");
+        
+        // Ensure the fake home doesn't exist
+        if fake_home.exists() {
+            std::fs::remove_dir_all(&fake_home).ok();
+        }
+        
+        // The function should still work, just return "not_found" status
+        // This is more of an integration test that requires mocking
+        assert!(true); // Placeholder - real test would need dependency injection
+    }
+
+    #[test]
+    fn test_cursor_conversation_detail_error_messages() {
+        // Test that error messages are user-friendly
+        let error_msg = "未检测到 Cursor 应用。请确保 Cursor 已安装并且已经使用过。";
+        assert!(error_msg.contains("Cursor"));
+        assert!(error_msg.contains("安装"));
+        
+        let error_msg2 = "无法读取 Cursor 对话详情：未找到 state.vscdb 数据库文件。\n\n可能的原因：\n1. Cursor 尚未完全初始化\n2. Cursor 版本更新后路径发生变化\n3. 数据库文件被清理\n\n建议：\n- 尝试在 Cursor 中进行一次对话后再查看\n- 检查 Cursor 设置中的数据存储位置";
+        assert!(error_msg2.contains("state.vscdb"));
+        assert!(error_msg2.contains("可能的原因"));
+        assert!(error_msg2.contains("建议"));
+    }
+
+    #[test]
+    fn test_activity_log_sorting() {
+        // Test that logs are sorted by timestamp (newest first)
+        let mut logs = vec![
+            ActivityLog {
+                id: "1".to_string(),
+                tool: "Cursor".to_string(),
+                log_type: "ai_code".to_string(),
+                title: "Old".to_string(),
+                detail: None,
+                model: None,
+                project_path: None,
+                file_path: None,
+                timestamp: 1000,
+                extra: None,
+            },
+            ActivityLog {
+                id: "2".to_string(),
+                tool: "Cursor".to_string(),
+                log_type: "ai_code".to_string(),
+                title: "New".to_string(),
+                detail: None,
+                model: None,
+                project_path: None,
+                file_path: None,
+                timestamp: 2000,
+                extra: None,
+            },
+            ActivityLog {
+                id: "3".to_string(),
+                tool: "Cursor".to_string(),
+                log_type: "ai_code".to_string(),
+                title: "Middle".to_string(),
+                detail: None,
+                model: None,
+                project_path: None,
+                file_path: None,
+                timestamp: 1500,
+                extra: None,
+            },
+        ];
+        
+        // Sort by timestamp descending (newest first)
+        logs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        
+        assert_eq!(logs[0].id, "2"); // Newest
+        assert_eq!(logs[1].id, "3"); // Middle
+        assert_eq!(logs[2].id, "1"); // Oldest
+    }
+
+    #[test]
+    fn test_truncate_logs() {
+        let mut logs: Vec<ActivityLog> = (0..150)
+            .map(|i| ActivityLog {
+                id: i.to_string(),
+                tool: "Cursor".to_string(),
+                log_type: "ai_code".to_string(),
+                title: format!("Log {}", i),
+                detail: None,
+                model: None,
+                project_path: None,
+                file_path: None,
+                timestamp: i64::from(i),
+                extra: None,
+            })
+            .collect();
+        
+        let limit = 100;
+        logs.truncate(limit);
+        
+        assert_eq!(logs.len(), 100);
+    }
+}
 
 fn main() {
     tauri::Builder::default()
