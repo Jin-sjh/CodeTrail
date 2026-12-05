@@ -1,0 +1,16 @@
+{
+  "targets": [],
+  "paths": {
+    "index": ".viberigor/README.md",
+    "state": ".viberigor/state/workflow-state.md",
+    "workflow": null,
+    "engine": null,
+    "templates": null,
+    "rules": null,
+    "projectArtifacts": ".viberigor/artifacts/project",
+    "changes": ".viberigor/changes",
+    "specs": ".viberigor/specs"
+  },
+  "files": {},
+  "version": null
+}

@@ -1,0 +1,317 @@
+{
+  "skills": {
+    "vr-accessibility-engineering": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "600d9de7f4d2b973b653cd2d038a206edc2b6abc7e3ed6f32e8bb85eb287fd60",
+      "installMode": "copy",
+      "skillPath": "skills/vr-accessibility-engineering/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-api-and-interface-design": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "ad380ece5cdf2e3f8dd5cf20bc37ffca94db88d3ddf2c6e428e45714782ed910",
+      "installMode": "copy",
+      "skillPath": "skills/vr-api-and-interface-design/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-brainstorming": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "adac32dbdc19ac37d0e7b7b51a7e55fbadc7819e77c5ae2d98d551cd1e44d333",
+      "installMode": "copy",
+      "skillPath": "skills/vr-brainstorming/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-browser-testing-with-devtools": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "74bab34e377236920f014be3623fe7bb48ec85892d4ca34295b93bfc2f839886",
+      "installMode": "copy",
+      "skillPath": "skills/vr-browser-testing-with-devtools/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-ci-cd-and-automation": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "e4c5a8ea9d7c5c2c0deececff97ed017ad55607885ce2f9b195a5c8f3f663915",
+      "installMode": "copy",
+      "skillPath": "skills/vr-ci-cd-and-automation/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-code-review-and-quality": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "4e310d5f39c5463bd55a8a1357f7ea88925efdb388ab661fd091ada00093fbf8",
+      "installMode": "copy",
+      "skillPath": "skills/vr-code-review-and-quality/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-code-simplification": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "3e89ede9c5faeb0634ec481eae142ffcde57facb614393586e7e9da6878f08fd",
+      "installMode": "copy",
+      "skillPath": "skills/vr-code-simplification/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-codebase-design": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "5e2ac0b790f17795b96d4e80e32fb1e52d34b4b412311421e48112f365b387c6",
+      "installMode": "copy",
+      "skillPath": "skills/vr-codebase-design/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-context-engineering": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "6d7fa4353b307aa244652a06b33d8f33f1b47120809037c4cba3cf790d806bb6",
+      "installMode": "copy",
+      "skillPath": "skills/vr-context-engineering/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-deprecation-and-migration": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "1ae353f779eaad6a645fdf30d8903647a97c356ad7ddec366c7f1ee1186d841a",
+      "installMode": "copy",
+      "skillPath": "skills/vr-deprecation-and-migration/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-documentation-and-adrs": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "0dea312cd6e3a83d5985da8cc7f9f831c32ee90d5c2b54b70bf1df67ff92b0bf",
+      "installMode": "copy",
+      "skillPath": "skills/vr-documentation-and-adrs/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-domain-modeling": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "a0eefda2e86a89481c40d8625bea1c56aeb96d3721c2ab688d350cf04f65414b",
+      "installMode": "copy",
+      "skillPath": "skills/vr-domain-modeling/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-doubt-driven-development": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "813f64575384a8fc3f3d195f6b1f7b98fce5231d83b6671b61ff7ffb5ab6da16",
+      "installMode": "copy",
+      "skillPath": "skills/vr-doubt-driven-development/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-frontend-ui-engineering": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "a3db86ad1b72975876d06d0ebfb6446f68da992c58a875d4eab02d5b98efbea4",
+      "installMode": "copy",
+      "skillPath": "skills/vr-frontend-ui-engineering/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-git-workflow-and-versioning": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "5d67b31b3259daea9b0b02278606cf9744e9726db937d21aa496d01e4101bdf7",
+      "installMode": "copy",
+      "skillPath": "skills/vr-git-workflow-and-versioning/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-grilling": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "7cb0e28b578ddb7669427299f9c6e37c80c12ec5061f7493bed949718f4a5788",
+      "installMode": "copy",
+      "skillPath": "skills/vr-grilling/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-idea-refine": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "cc2ed2ecb057b4c086ae8cbe859ce2582672463283d159b2c54831e13fe163bb",
+      "installMode": "copy",
+      "skillPath": "skills/vr-idea-refine/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-improve-codebase-architecture": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "066596f798cd4d286eca1548095e41e8bbb02a17f0108f035547e5eb4f7ed292",
+      "installMode": "copy",
+      "skillPath": "skills/vr-improve-codebase-architecture/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-incremental-implementation": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "04b3a7d37c101eb0b8412c2c7ff089607081144b4fb8611cfd377eb04e697b03",
+      "installMode": "copy",
+      "skillPath": "skills/vr-incremental-implementation/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-issue-capture": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "b12a2f0325b2dcc3464f277379ba3386ba323f4c84428ab510548d08e2ef854d",
+      "installMode": "copy",
+      "skillPath": "skills/vr-issue-capture/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-observability-and-instrumentation": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "b6d0f62ba805a3866945b6fd78d66c5044501edb596e80e95dead103c179a82b",
+      "installMode": "copy",
+      "skillPath": "skills/vr-observability-and-instrumentation/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-onboard": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "42737ffa1c614ceabf30113f85c639f364e386b69e23dea29e2963739f495d4b",
+      "installMode": "copy",
+      "skillPath": "skills/vr-onboard/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-performance-optimization": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "9a2510b1820387c41d78597bcda622f08330d305e675436725bba14a8fcc3f95",
+      "installMode": "copy",
+      "skillPath": "skills/vr-performance-optimization/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-planning-and-task-breakdown": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "55e5f6043776513a098e8b977b0dcf45c6609ffc8f4d4af495e9f57d0c0b10f0",
+      "installMode": "copy",
+      "skillPath": "skills/vr-planning-and-task-breakdown/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-receiving-code-review": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "5eb00bdfb7b3f1cbb8bfae3dd6f8efa4f7ecbf9d682e3e87e1e82801743ef6ab",
+      "installMode": "copy",
+      "skillPath": "skills/vr-receiving-code-review/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-requesting-code-review": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "9f3ec40659e79cc1c0669e17f69df066bf592b6aa9fa2e91d6a4678da2bcd08f",
+      "installMode": "copy",
+      "skillPath": "skills/vr-requesting-code-review/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-rule-system": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "53c5ba9814c42355b6e1fedf18a13064ca6d7e33ddf47af987751a652cc6462c",
+      "installMode": "copy",
+      "skillPath": "skills/vr-rule-system/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-security-and-hardening": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "43c746959c109ee71c8dde1c648929a46dc07dbc7aca564ab1a0ed2a89c181cc",
+      "installMode": "copy",
+      "skillPath": "skills/vr-security-and-hardening/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-shipping-and-launch": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "7eeca9e1512bb878e936a7f13d9445122176bed4e7da02d960e398faabb91f96",
+      "installMode": "copy",
+      "skillPath": "skills/vr-shipping-and-launch/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-source-driven-development": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "031db1a4c06d632c4a07dfb2aea240556400c4ac8e754c84d6697c4400cee7da",
+      "installMode": "copy",
+      "skillPath": "skills/vr-source-driven-development/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-spec-archive": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "6af6bbc0248da49bee8ad9af374c769abd8fde353511485ea781803c55a53db4",
+      "installMode": "copy",
+      "skillPath": "skills/vr-spec-archive/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-spec-explore": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "f4a25c8ce8c9eb9717b8a418f8be9932e5026c01b79d8dc67f7901aab81336b5",
+      "installMode": "copy",
+      "skillPath": "skills/vr-spec-explore/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-spec-propose": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "ad91ffdb7c47a4f5afbe2f352b197e4623e9040c9adad91e1bb10319dd52d43e",
+      "installMode": "copy",
+      "skillPath": "skills/vr-spec-propose/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-spec-sync": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "0b6dce14ec838ac524afd01ff7a87cb2b661e7d3b6adab4a2a98ad7217c763eb",
+      "installMode": "copy",
+      "skillPath": "skills/vr-spec-sync/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-spec-verify": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "79adc8ec38ad0e7b2b92061f59f2636f5c502ff3a98ee785e0fd84e81d9ef7c6",
+      "installMode": "copy",
+      "skillPath": "skills/vr-spec-verify/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-systematic-debugging": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "14fb326ef118ff36d2cc485d79cd1288291acdecde3e173b024258661911bee0",
+      "installMode": "copy",
+      "skillPath": "skills/vr-systematic-debugging/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-test-driven-development": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "721129da147c19bdb8e6701f13d20b244c3816b3ca4b5dc71f996a0ba2bce4e5",
+      "installMode": "copy",
+      "skillPath": "skills/vr-test-driven-development/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-verification-before-completion": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "be37e2e847d09542dacfff1eefbf71150570ba02044cce7a58afbfa860666329",
+      "installMode": "copy",
+      "skillPath": "skills/vr-verification-before-completion/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    },
+    "vr-workflow-setup": {
+      "commit": "630b1fbd496283e22dba06a853127db92440636e",
+      "computedHash": "d101a5cc7f68a17787f90fac262d1a09b7b96bdbd8d0fbe34160cb60ae8f39de",
+      "installMode": "copy",
+      "skillPath": "skills/vr-workflow-setup/SKILL.md",
+      "source": "Jin-sjh/VibeRigor",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
