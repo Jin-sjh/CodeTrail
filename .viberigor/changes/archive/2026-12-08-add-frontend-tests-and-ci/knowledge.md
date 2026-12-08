@@ -50,7 +50,7 @@ problem_type: 工具
 
 ## 预防
 
-以下几条适用于整个项目，提给用户审核，通过后再写进 `.viberigor/rules/project.md`：
+以下几条适用于整个项目，用户已于 2026-12-08 审核通过，已写入 `.viberigor/rules/project.md` 的“验证”一节（第 3 条原本就在 `scopes/frontend.md`，在 project.md 里引用）：
 
 1. 新增或升级依赖后立即运行 `npm audit`，把结果记进验证记录；不要只凭版本号或 peer 范围判断安全。
 2. 用具体路径 `git add <文件>`，不用 `git add -A`，直到 `tsconfig.tsbuildinfo` 处理完（I-002）。
