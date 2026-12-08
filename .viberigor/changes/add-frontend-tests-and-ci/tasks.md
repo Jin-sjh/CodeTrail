@@ -2,7 +2,7 @@
 
 ## 1. 依赖漏洞
 
-- [ ] 1.1 运行 `npm audit fix` 修复 6.x 范围内的漏洞，并逐条记录剩余项的结论
+- [x] 1.1 运行 `npm audit fix` 修复 6.x 范围内的漏洞，并逐条记录剩余项的结论
   - Files: `package.json`、`package-lock.json`、`.viberigor/changes/add-frontend-tests-and-ci/verification.md`
   - Steps: 先记录升级前的 `npm audit` 条目；执行 `npm audit fix`（不加 `--force`）；再次 `npm audit`，对每条剩余漏洞写“升级/接受”及理由
   - Verify: `npm audit` 的输出与结论逐条对应；`npm run build` 退出码 0；`npm run dev` 能启动并响应 `http://127.0.0.1:1420`
