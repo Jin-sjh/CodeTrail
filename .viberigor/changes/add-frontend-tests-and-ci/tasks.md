@@ -39,7 +39,7 @@
 
 ## 4. CI
 
-- [ ] 4.1 添加 GitHub Actions 工作流
+- [x] 4.1 添加 GitHub Actions 工作流
   - Files: `.github/workflows/ci.yml`
   - Steps: 触发 `push`（`main`）与 `pull_request`；矩阵 `windows-latest`、`macos-latest`、`ubuntu-latest`，`fail-fast: false`；步骤：checkout、setup-node（24，缓存 npm）、Rust stable、`Swatinem/rust-cache`、Ubuntu 专用系统包（对照 Tauri 官方前置依赖文档）、`npm ci`、`npm run lint`、`npm test`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml`；各 action 用实施时核对过的当前主版本
   - Verify: 本地用 YAML 解析器加载文件无语法错误，并断言三平台与六条命令都在；在本机运行同样的六条命令全部通过；GitHub 上的实际运行结果标为“未验证（待推送）”
