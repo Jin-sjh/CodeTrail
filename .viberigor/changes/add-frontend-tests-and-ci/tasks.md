@@ -16,7 +16,7 @@
   - Verify: `npm test` 退出码 0 且发现冒烟测试；`npm run build` 退出码 0
   - Depends on: 1.1
   - No test needed: 工具链搭建，冒烟测试即验证
-- [ ] 2.2 仪表盘测试
+- [x] 2.2 仪表盘测试
   - Files: `src/pages/Dashboard.test.tsx`
   - Steps: 先写会失败的测试再确认失败原因是断言而不是加载错误；对 `../utils/tauri` 的 `invoke` 打桩，按 `get_tools_status`、`get_stats` 返回 `ToolInfo[]`、`ToolStats[]`；用例：加载中显示“加载中”；返回数据后“会话总数”“操作记录”“记忆条目”等于各工具之和；“已发现工具”显示 `已发现数 / 总数`；趋势卡片显示“暂无按日期统计的活动数据”且页面不含“演示数据”；没有工具时不报错
   - Verify: `npm test -- src/pages/Dashboard.test.tsx` 全部通过；故意把 `Dashboard.tsx` 里会话总数的求和改成 `0`，对应测试失败，再恢复，并把这次失败与恢复后的通过记入 `verification.md`

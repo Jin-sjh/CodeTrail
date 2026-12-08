@@ -10,6 +10,7 @@
 |---|---|---|---|
 | 1.1 | `npm audit`（升级前）→ `npm audit fix`（不加 `--force`）→ `npm audit`；`npm run build`；启动 vite 并请求 `http://127.0.0.1:1420/` | 升级前 7 条（vite、postcss、source-map-js、postcss-selector-parser、browserslist、nanoid、baseline-browser-mapping，2 moderate / 5 high）；`audit fix` 后 `found 0 vulnerabilities`；build exit 0；dev 返回 HTTP 200 | vite 升到 6.4.6、postcss 到 8.5.34、source-map-js 到 1.3.0，均在原半兼容范围内；无剩余漏洞，没有需要“接受”的条目 |
 | 2.1 | `npm install -D vitest@^3 jsdom @testing-library/*`；临时冒烟测试 `npm test`；`npm run build` | 冒烟测试 1 passed（Vitest 3.2.7，jest-dom 匹配器可用）；build exit 0；之后已删除冒烟测试 | `@testing-library/jest-dom@8` 要求 Vitest 5（peer 冲突，ERESOLVE），改用 `^6.9.1`；jsdom 为 ^31.0.1 |
+| 2.2 | `npx vitest run src/pages/Dashboard.test.tsx`；变更测试有效性：把 `Dashboard.tsx` 的会话总数求和改成 `sum + 0` 后重跑，再 `git checkout` 恢复后重跑 | 7 passed；改坏后“统计卡片的总数等于各工具之和”失败（`expected '0' to be '7'`），其余 6 个仍通过；恢复后 7 passed，`git status` 里 `Dashboard.tsx` 无改动 | 这是为现有行为补的特征测试，首次运行就应通过，所以以改坏复核代替“先看到失败”。首次运行因 jsdom 缺 `ResizeObserver` 失败（9 个未捕获异常），在 `src/test/setup.ts` 加空实现桩解决，没有改业务代码。满足验收条件 1、2 |
 
 ## 规格一致性
 
