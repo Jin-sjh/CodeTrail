@@ -5,7 +5,7 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：执行段 4（R7 前端测试与 CI，L2），阶段 4 开发已完成，待进入阶段 5
+- 活跃执行段：执行段 4（R7 前端测试与 CI，L2），阶段 6 交付进行中（等待推送结果与用户开 PR）
 - 分支：main
 - 当前阶段与步骤：R7 阶段 4 已完成（7 个任务全部打勾并提交），下一步阶段 5 回归与审查；执行段 3（R1、R6，L1）已完成（13a6a91）；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
 - 当前需求及其目录：`.viberigor/changes/add-frontend-tests-and-ci/`；任务起点提交 cf321c0；最近提交 e1172cd
@@ -105,7 +105,8 @@
 | S4-2 | 2 方案 | `design.md` | vr-spec-propose | 已完成 | 提交 c433dbb；ESLint 版本在实施时由 9 改为 10 并更正 | 无 |
 | S4-3 | 3 任务 | `tasks.md`（skip_specs） | vr-spec-propose | 已完成 | 提交 cf321c0 | 无 |
 | S4-4 | 4 开发 | 7 个任务逐个实现并验证 | 主执行者 | 已完成 | 提交 b95b2ec、2a867f4、e804d2d、92be65f、78da969、89feed3、e1172cd；`verification.md` 有逐任务记录 | 阶段 5 |
-| S4-5 | 5 回归与审查 | 规格一致性（skip_specs，不适用）、六类验证、审查 | 待定 | 待开始 | — | 等用户确认进入 |
+| S4-5 | 5 回归与审查 | 规格一致性（skip_specs，不适用）、六类验证、审查 | vr-code-review-and-quality、vr-issue-capture | 已完成 | 提交 d93027b、97243e7；审查发现 Vitest 3 的漏洞（已升到 5）、CI 权限、tsbuildinfo 等并修复；记下 I-001 至 I-003 | 无 |
+| S4-6 | 6 交付 | 变更说明、推送、PR、范围外问题 | vr-git-workflow-and-versioning | 进行中 | 用户选择：新建分支推送、自己开 PR；范围外问题全部暂缓 | 推送后阶段 7 沉淀与归档 |
 
 ## 安装结果
 
