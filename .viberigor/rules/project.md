@@ -41,7 +41,7 @@
 依据：`package.json`、`tsconfig.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和现有源码。
 
 - 技术栈是 Tauri 2（Rust 后端）加 React 18、TypeScript（`strict`）、Vite 6、Tailwind CSS 3。前端与后端只通过 Tauri 命令（`invoke`）通信，契约的细节见两份目录规则。
-- 后端有 24 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests` 与 `mod feature_tests`）；前端有 Vitest 测试（仪表盘与应用壳，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（尚未在 GitHub 上实际运行过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
+- 后端有 24 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests` 与 `mod feature_tests`）；前端有 Vitest 测试（仪表盘与应用壳，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
 - 仓库里有历史遗留的受版本控制文件：`src-tauri/src/main.rs.bak`、`tsconfig.tsbuildinfo`、根目录的 QA 报告和 `figma-flow-visualization.html`。它们不在任何任务范围内时不动、不删，发现问题告诉用户。
 - 提交信息沿用现有历史的写法：`<类型>: <中文描述>`，如 `feat: 增强文件处理与数据可视化`。
 - 面向用户的界面文案和项目文档用中文。
@@ -100,7 +100,7 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 
 | 改了 | 跑 | 检查状态（已接入必经入口／只能手工运行／待接入） |
 |---|---|---|
-| `src/**`（TypeScript、TSX、CSS） | `npm run lint`、`npm test`、`npm run build`（类型检查加构建） | 已写入 CI（待首次在 GitHub 运行）；本机手工运行通过（2026-12-08） |
+| `src/**`（TypeScript、TSX、CSS） | `npm run lint`、`npm test`、`npm run build`（类型检查加构建） | 已写入 CI（三平台通过）；本机手工运行通过（2026-12-08） |
 | `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
 | `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（24 个测试） | 只能手工运行；2026-12-08 在本机通过（24 passed） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |

@@ -66,14 +66,15 @@
 | 1. `npm test` 通过，含仪表盘和侧边栏切换测试；仪表盘测试证明趋势空状态、总数等于桩数据之和 | `npm test`：2 个文件 11 passed；“统计卡片的总数等于各工具之和”“活动趋势显示空状态…” | 通过 |
 | 2. 把会话总数计算改错，测试失败 | 任务 2.2 的变异记录：`expected '0' to be '7'` | 通过 |
 | 3. `npm run lint` 退出码 0 | 0 errors，1 warning | 通过 |
-| 4. `ci.yml` 本地 YAML 校验通过，列出三平台与六条命令；GitHub 上的结果待推送确认 | PyYAML 加载通过，矩阵与六条命令齐全；`permissions: contents: read` | 部分通过：GitHub 实际运行**未验证** |
+| 4. `ci.yml` 本地 YAML 校验通过，列出三平台与六条命令；GitHub 上的结果待推送确认 | PyYAML 加载通过，矩阵与六条命令齐全；`permissions: contents: read` | 通过：PR #1 的 CI 运行（提交 783f278）三个平台全部 success，见 https://github.com/Jin-sjh/CodeTrail/actions/runs/48016694269 |
 | 5. `npm audit` 每条漏洞有结论 | 当前 `found 0 vulnerabilities`；过程见任务 1.1 与审查表 | 通过 |
 | 6. `npm run build`、`cargo check`、`cargo test`（24 passed）仍通过 | 本节回归验证 | 通过 |
 | 7. 规则、流程、基线已更新，`manifest.mjs verify` 全部 ok | 任务 5.1；`verify`：All managed files match the manifest | 通过 |
 
 ## 未覆盖的范围
 
-- CI 在 GitHub（Windows、macOS、Ubuntu）上的实际运行，需要你同意推送后确认；其中 Ubuntu 系统包清单来自第三方指南，action 主版本未能核实最新值。
+- 已验证：CI 在 GitHub 上三个平台（windows-latest、macos-latest、ubuntu-latest）全部通过（提交 783f278，https://github.com/Jin-sjh/CodeTrail/actions/runs/48016694269）。Ubuntu 系统包清单与 action 主版本因此都实际可用。
+- CI 运行之后又新增的提交（记录 CI 结果的文档改动）没有再跑 CI。
 - macOS、Linux 本机的 `cargo check`、`cargo test`、前端测试：只在 Windows 本机验证。
 - `Tools.tsx`（1181 行）没有测试；图表内容没有被断言。
 - 未运行 `npm run tauri dev` 的桌面应用实测。
@@ -89,9 +90,9 @@
 | 步骤 | 状态 | 链接或说明 |
 |---|---|---|
 | 正式规格已同步 | 不适用 | `skip_specs: true`，没有规格变更 |
-| PR | 未做（由用户自己开） | 用户选择：新建分支推送到 origin，PR 由用户自己开；描述草稿见 `pr-description.md` |
+| PR | 已开（用户） | https://github.com/Jin-sjh/CodeTrail/pull/1 ；分支 `chore/frontend-tests-and-ci` |
 | 合并 | 未做 | 依赖 PR |
 | 发布 | 不适用 | 开发工具链变更，不发布 |
-| 发布后验证 | 未做 | CI 在 GitHub 上的首次运行结果待用户回报 |
+| 发布后验证 | 不适用 | CI 三平台通过，见上；这不是发布 |
 
 本任务记下的范围外问题：I-001（`Tools.tsx` Ctrl/Cmd+S 可能保存过期内容，高）、I-002（`tsconfig.tsbuildinfo` 被跟踪，低）、I-003（`@types/react` 与 react 19 不一致，低，来自 R6）。用户 2026-12-08 决定全部暂缓，状态保持 `待提交`，下次交付时再问；I-001 建议作为单独的修复任务。

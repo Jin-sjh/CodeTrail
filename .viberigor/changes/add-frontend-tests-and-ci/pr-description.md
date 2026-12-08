@@ -33,7 +33,7 @@
 - 测试方式：`npm ci`、`npm run lint`、`npm test`、`npm run build`、`cargo check`、`cargo test`，Windows 本机。另做三次变异检查，把条件改反后对应测试失败，恢复后通过。
 - 测试结果：lint 0 errors / 1 warning；前端 11 passed；build 通过；`cargo test` 24 passed；`npm audit` 0 个漏洞。
 - 回归验证结果：无新增失败；历史遗留为 1 条 lint 警告（`Tools.tsx:280`）和 chunk 超过 500 kB 的构建警告。集成、端到端未运行：项目没有集成测试，未做桌面应用实测。
-- CI 报告：尚未在 GitHub 上运行；本 PR 的首次运行结果即是对它的验证。
+- CI 报告：Windows、macOS、Ubuntu 三个平台全部通过，见 https://github.com/Jin-sjh/CodeTrail/actions/runs/48016694269
 
 ## 6. 影响与风险
 
