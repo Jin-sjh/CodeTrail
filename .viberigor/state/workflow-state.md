@@ -5,10 +5,10 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 2 前置阶段已收尾）
+- 活跃执行段：无（执行段 3 的 R1、R6 已完成）
 - 分支：main
-- 当前阶段与步骤：前置阶段全部完成（1 概况、2 架构、3 测试基线），收尾已做；等待下一个任务，回到任务流程阶段 1
-- 当前需求及其目录：无
+- 当前阶段与步骤：执行段 3（任务 R1、R6，均 L1）已完成并提交；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`（提交 ccabbf5、48f4146）；下一个任务回到阶段 1
+- 当前需求及其目录：无（L1 不建需求目录）
 - 本任务起点提交与最近一次提交：无任务；接入 67b1707；阶段 1 `7f818f7`；阶段 2 `3e823df`；阶段 3 `ef57170`；收尾提交见下
 - 阻塞与所需输入：(a) 安装 Visual Studio Build Tools（C++ 桌面开发组件）以提供 `link.exe`，之后才能跑 `cargo check` 和 `cargo test`，等用户同意；(b) 是否引入前端测试框架（会新增依赖）；(c) `architecture.md`、`domain-model.md` 的“待确认”问题；(d) `npm audit` 报告的 8 个漏洞是否单独处理
 - 决定（2026-12-06）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
@@ -71,6 +71,25 @@
 2. **验证**：只读扫描；`git status` 干净；未运行任何构建或测试命令（`node_modules`、`target` 均不存在）。
 3. **未解决**：见 `overview.md` 的“未验证事项”十条，要点：`react`/`react-dom` 未在 `package.json` 声明；`zustand`、TanStack Router 未使用；Rust 测试与规则“没有测试”不一致；`memory`/`memery` 路径不一致；未被前端调用的 4 个命令；`open_path` 仅 macOS；构建状态未知。
 4. **下一阶段**：前置阶段 2 架构还原，输出 `architecture.md`、`domain-model.md`。
+
+## 执行段 3
+
+- 类型：任务（R1 去掉模拟数据、R6 依赖与文档整理），等级 L1
+- 目标与范围：来源见 `optimization-requirements-v1.md` 的 R1、R6；R2 等其余项不在本段
+- 开始时间：2026-12-08
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S3-1 | 实现 R1 | `Dashboard.tsx` 去掉 `generateActivityData` 与折线图，趋势卡片显示“暂无按日期统计的活动数据” | 主执行者 | 已完成 | `grep Math.random src` 无结果；`npm run build` exit 0 | 无 |
+| S3-2 | 实现 R6 | 删除 `Cargo.toml` 的 `home`、`chrono`；`package.json` 去掉 `zustand`、`@tanstack/react-router`，声明 `react`、`react-dom`（^19.2.7，与锁文件已装版本一致）；README 技术栈、目录、功能说明改为与实际一致 | 主执行者 | 已完成 | `npm install` exit 0，移除 11 个包；`cargo check` exit 0；`cargo test` 24 passed | 无 |
+| S3-3 | 同步规则 | `project.md` 的“活动趋势是模拟数据”改为空状态说明；重新登记哈希 | 主执行者 | 已完成 | `manifest.mjs verify` 全部 ok | 无 |
+
+### 事件历史
+
+- `2026-12-08` `S3-2`：锁文件里 react 实际是 19.2.7，而 README 与 `@types/react` 写的是 18。声明按已装版本 19 写，避免运行时变化；`@types/react`/`@types/react-dom` 仍是 ^18.3，版本不一致，作为范围外问题留待处理。
+- `2026-12-08` `S3-1`：后端没有按日期的活动数据，Cursor 数据库是否有可用时间戳未核实，所以先下线趋势曲线而不是估算。
 
 ## 安装结果
 

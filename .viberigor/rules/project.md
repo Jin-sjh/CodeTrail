@@ -53,7 +53,7 @@
 - 后端只读访问外部 AI 工具的数据：SQLite 一律用 `SQLITE_OPEN_READ_ONLY` 打开。唯一的写操作是 `save_file_content`，新增写入的命令要先在设计里写明路径范围。
 - 工具显示名 `Cursor`、`CodeBuddy`、`Claude Code` 是前后端共用的隐式主键（后端 `match`、`tool_name` 字段，前端 `toolMeta` 与过滤条件）。改名要前后端同时改，并补测试。
 - 新命令必须同时写进 `main.rs` 的 `generate_handler!`，并在 `src/types.ts` 中声明返回类型。
-- 仪表盘的“活动趋势”图是模拟数据（`src/pages/Dashboard.tsx` 中的 `Math.random()`），不能当作真实统计使用。
+- 仪表盘的“活动趋势”目前没有真实的按日期数据，只显示空状态；不要再用随机数或估算值伪造趋势，有真实时间序列数据后再接入。
 - `open_path` 调用的是 macOS 的 `open`，打包目标也只有 `dmg`。
 
 ## 工程流程与恢复入口

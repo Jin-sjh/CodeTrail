@@ -10,8 +10,6 @@ import {
   PieChart,
 } from 'lucide-react'
 import {
-  LineChart,
-  Line,
   BarChart,
   Bar,
   PieChart as RechartsPieChart,
@@ -29,28 +27,6 @@ import { invoke } from '../utils/tauri'
 
 interface DashboardProps {
   onTabChange?: (tab: 'dashboard' | 'tools' | 'settings') => void
-}
-
-// 生成活动趋势数据（模拟数据）
-const generateActivityData = (stats: ToolStats[]) => {
-  const data = []
-  const today = new Date()
-  for (let i = 6; i >= 0; i--) {
-    const date = new Date(today)
-    date.setDate(date.getDate() - i)
-    const dateStr = `${date.getMonth() + 1}/${date.getDate()}`
-    
-    // 基于实际 stats 数据生成模拟的活动数据
-    const cursorActions = stats.find(s => s.tool_name === 'Cursor')?.action_count || 0
-    const codebuddyActions = stats.find(s => s.tool_name === 'CodeBuddy')?.action_count || 0
-    
-    data.push({
-      date: dateStr,
-      Cursor: Math.floor(cursorActions / 10 * (0.5 + Math.random())),
-      CodeBuddy: Math.floor(codebuddyActions / 10 * (0.5 + Math.random())),
-    })
-  }
-  return data
 }
 
 export default function Dashboard({ onTabChange }: DashboardProps) {
@@ -228,26 +204,15 @@ export default function Dashboard({ onTabChange }: DashboardProps) {
                   </ResponsiveContainer>
                 </div>
 
-                {/* Chart 4: Activity Timeline (Mock data for now) */}
+                {/* Chart 4: 活动趋势。后端暂未提供按日期的活动数据，不展示模拟曲线 */}
                 <div className="bg-dark-900 border border-dark-800 rounded-xl p-5">
                   <h4 className="text-xs font-semibold text-dark-400 uppercase tracking-wider mb-4 flex items-center gap-2">
                     <TrendingUp size={14} />
-                    活动趋势（最近7天 · 演示数据）
+                    活动趋势
                   </h4>
-                  <ResponsiveContainer width="100%" height={250}>
-                    <LineChart data={generateActivityData(stats)}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                      <XAxis dataKey="date" tick={{ fill: '#64748b', fontSize: 12 }} />
-                      <YAxis tick={{ fill: '#64748b', fontSize: 12 }} />
-                      <Tooltip 
-                        contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '8px' }}
-                        labelStyle={{ color: '#e2e8f0' }}
-                      />
-                      <Legend wrapperStyle={{ color: '#e2e8f0' }} />
-                      <Line type="monotone" dataKey="Cursor" stroke="#3b82f6" strokeWidth={2} dot={{ r: 4 }} />
-                      <Line type="monotone" dataKey="CodeBuddy" stroke="#a855f7" strokeWidth={2} dot={{ r: 4 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  <div className="flex items-center justify-center h-[250px] text-center text-dark-500 text-sm">
+                    暂无按日期统计的活动数据
+                  </div>
                 </div>
               </div>
             </div>
