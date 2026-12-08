@@ -52,9 +52,11 @@
 |---|---|---|---|---|---|---|
 | S3-1 | 环境核对 | node、npm、cargo 版本 | 主执行者 | 已完成 | Node v24.21.0、npm 12.2.3；cargo/rustc 未安装 | 等用户决定是否安装 Rust |
 | S3-2 | 依赖安装与前端构建 | `npm install`、`npm run build` | 主执行者 | 已完成 | install exit 0，未改 lock；build exit 0，`vite build` 4.89 秒，chunk 超过 500 kB 警告 | 无 |
-| S3-3 | Rust 检查与测试 | `cargo check`、`cargo test` | 主执行者 | 已完成（2026-12-08，本机） | `cargo check` exit 0（2 条未使用依赖警告）；`cargo test` exit 0，15 passed | 无 | 用户同意后通过 winget 安装 Rustup（cargo 1.100.1）；`cargo check` exit 101：`link.exe` 未找到。VS Build Tools 安装两次失败，安装器日志 `dd_vs_BuildTools_decompression_log.txt` 记录 `0x80070642`，“User may have declined UAC prompt” | 需要用户在管理员 PowerShell 中自行安装，然后告知我 |
-| S3-4 | 关键模块特征测试 | 先在现有代码上确认通过，再作为基线 | 主执行者 | 未做（阻塞） | 前端无测试框架，后端无法运行，不能确认通过，未新增测试 | 等用户决定 |
-| S3-5 | 写基线并自检门禁 | `baseline.md` 按模板填写；每个失败可判断是新增还是历史遗留 | 主执行者 | 已完成（门禁未达成） | `context/baseline.md` 已写；前端构建的基线已记录；后端基线缺失 | 等阻塞项解决 |
+| S3-3 | Rust 检查与测试 | `cargo check`、`cargo test` | 主执行者 | 已完成（2026-12-08，本机） | `cargo check` exit 0（2 条未使用依赖警告）；`cargo test` exit 0，24 passed（含特征测试） | 无 |
+| S3-4 | 关键模块特征测试 | 只用临时目录，覆盖项目扫描、文件读写与大小限制、目录列表 | 主执行者 | 已完成 | `main.rs` 的 `feature_tests` 模块，9 个测试；`cargo test` 24 passed | 无 |
+| S3-5 | 写基线并自检门禁 | `baseline.md` 按模板填写；每个失败可判断是新增还是历史遗留 | 主执行者 | 已完成 | `context/baseline.md` 已写：前端构建、Rust 检查与测试、特征测试的结果均已记录；无已知失败 | 无 |
+| S3-6 | 阶段 3 提交 | 用户确认后提交 | 无 | 已完成 | 提交 `ef57170 test: 添加后端特征测试并建立测试基线` | 无 |
+| S2-收尾 | 收尾 | 用前置阶段产出回填 `project.md`、`engineering.md` 的命令与“没有测试”的描述，`README.md` 索引，重新登记哈希 | 主执行者直接做（vr-onboard 的 manifest 脚本） | 已完成 | `project.md` 增加架构约束，验证表更新；`engineering.md` 命令表更新；`README.md` 列出四份产物；`manifest.mjs record` 登记 3 个文件，`verify` 全部 ok，`version` 为 0.5.0、step none | 无 |
 
 ### 事件历史（阶段 3）
 
