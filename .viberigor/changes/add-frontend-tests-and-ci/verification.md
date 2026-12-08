@@ -12,6 +12,7 @@
 | 2.1 | `npm install -D vitest@^3 jsdom @testing-library/*`；临时冒烟测试 `npm test`；`npm run build` | 冒烟测试 1 passed（Vitest 3.2.7，jest-dom 匹配器可用）；build exit 0；之后已删除冒烟测试 | `@testing-library/jest-dom@8` 要求 Vitest 5（peer 冲突，ERESOLVE），改用 `^6.9.1`；jsdom 为 ^31.0.1 |
 | 2.2 | `npx vitest run src/pages/Dashboard.test.tsx`；变更测试有效性：把 `Dashboard.tsx` 的会话总数求和改成 `sum + 0` 后重跑，再 `git checkout` 恢复后重跑 | 7 passed；改坏后“统计卡片的总数等于各工具之和”失败（`expected '0' to be '7'`），其余 6 个仍通过；恢复后 7 passed，`git status` 里 `Dashboard.tsx` 无改动 | 这是为现有行为补的特征测试，首次运行就应通过，所以以改坏复核代替“先看到失败”。首次运行因 jsdom 缺 `ResizeObserver` 失败（9 个未捕获异常），在 `src/test/setup.ts` 加空实现桩解决，没有改业务代码。满足验收条件 1、2 |
 | 2.3 | `npm test`；`npm run build` | 2 个测试文件 11 passed（Dashboard 7 + App 4）；build exit 0（`tsc -b` 已包含测试文件的类型检查） | 与 2.2 一样是特征测试；`Tools` 整体桩成占位。侧边栏通过 App 测试覆盖；断言用 `getByRole('heading')` 区分仪表盘标题与侧边栏同名按钮 |
+| 3.1 | `npm run lint`（首次 22 errors + 1 warning；修正后）；`npm test`；`npm run build`；`git diff -- src` | lint exit 0（0 errors，1 warning）；11 passed；build exit 0 | 首次的 15 条错误来自 `.claude/skills/.../manifest.mjs`（非项目源码），改为在 `eslint.config.js` 忽略 `.claude`、`.viberigor`。`src/` 里 7 条 `no-unused-vars` 错误只删除死代码，共 5 行：`Dashboard.tsx` 未用的 lucide `PieChart` 导入；`Tools.tsx` 未用的 `Copy` 导入、从未被读取的状态 `conversationFiles`、`selectedLog`（含各自的 setter，也从未调用）、未使用的局部变量 `isAI`。没有改任何逻辑。保留的 1 条 warning：`Tools.tsx:280` 的 `useEffect` 缺少依赖 `handleSaveFile`（`react-hooks/exhaustive-deps`），改它会改变副作用触发时机，不属于本任务，作为范围外问题留待处理。**与设计的偏离**：ESLint 用 ^10.16.0 而非 ^9，因为 9.x 安装时提示 “no longer supported”，typescript-eslint 8.75 与 react-hooks 7.1 的 peer 范围都包含 10，已在 design.md 决策 6 更正 |
 
 ## 规格一致性
 
@@ -54,4 +55,4 @@
 | 发布 | | |
 | 发布后验证 | | |
 
-本任务记下的范围外问题：无
+本任务记下的范围外问题：`Tools.tsx:280` 的 `useEffect` 缺少依赖 `handleSaveFile`（react-hooks/exhaustive-deps 警告），尚未记入 `issues.md`，待阶段 6 向用户确认

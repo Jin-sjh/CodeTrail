@@ -7,7 +7,6 @@ import {
   RefreshCw,
   TrendingUp,
   BarChart3,
-  PieChart,
 } from 'lucide-react'
 import {
   BarChart,

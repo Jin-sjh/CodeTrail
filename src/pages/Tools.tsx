@@ -25,7 +25,6 @@ import {
   X,
   Edit3,
   User,
-  Copy,
   Search,
   Download,
 } from 'lucide-react'
@@ -59,12 +58,10 @@ export default function Tools() {
   const [dirFiles, setDirFiles] = useState<FileInfo[]>([])
   const [dirLoading, setDirLoading] = useState(false)
   const [dirPath, setDirPath] = useState<string | null>(null)
-  const [conversationFiles, setConversationFiles] = useState<ActivityLog[]>([])
   const [currentConversation, setCurrentConversation] = useState<string | null>(null)
   const [conversationMessages, setConversationMessages] = useState<ConversationMessage[]>([])
   const [convLoading, setConvLoading] = useState(false)
   const [convError, setConvError] = useState<string | null>(null)
-  const [selectedLog, setSelectedLog] = useState<ActivityLog | null>(null)
 
   const editorRef = useRef<HTMLTextAreaElement>(null)
 
@@ -734,7 +731,6 @@ export default function Tools() {
           <div className="space-y-3">
             {conversationMessages.map((msg, i) => {
               const isUser = msg.msg_type === 1
-              const isAI = msg.msg_type === 2
               return (
                 <div key={i} className={`
                   rounded-xl border overflow-hidden

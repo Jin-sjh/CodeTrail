@@ -30,7 +30,7 @@
 
 ## 3. Lint
 
-- [ ] 3.1 引入 ESLint 并让现有代码通过
+- [x] 3.1 引入 ESLint 并让现有代码通过
   - Files: `package.json`、`package-lock.json`、`eslint.config.js`，以及 Lint 报出缺陷的 `src/**` 文件（仅最小修正）
   - Steps: 安装 `eslint@^9`、`@eslint/js`、`typescript-eslint@^8`、`eslint-plugin-react-hooks`、`globals`；写 flat config（`recommended`，`react-hooks/exhaustive-deps` 为 warn；忽略 `dist`、`src-tauri`、`node_modules`）；加脚本 `"lint": "eslint ."`；运行并处理：缺陷类错误做最小修正并逐条记入 `verification.md`，拿不准的降为 warn 并记入范围外问题
   - Verify: `npm run lint` 退出码 0；`npm run build` 与 `npm test` 仍通过；`git diff --stat -- src` 里除测试文件外的改动逐条在 `verification.md` 有记录
