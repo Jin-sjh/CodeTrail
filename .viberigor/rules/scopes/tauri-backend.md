@@ -23,4 +23,4 @@
 
 ## 验证
 
-改动后运行 `cargo check --manifest-path src-tauri/Cargo.toml`；涉及命令契约时再用 `npm run tauri dev` 从前端实际触发。项目目前没有 Rust 测试。
+改动后运行 `cargo check --manifest-path src-tauri/Cargo.toml`；涉及命令契约时再用 `npm run tauri dev` 从前端实际触发。后端有 24 个 Rust 测试（`main.rs` 的 `mod tests` 与 `mod feature_tests`），改动后也运行 `cargo test --manifest-path src-tauri/Cargo.toml`；新增测试只用临时目录，不读取用户真实数据。

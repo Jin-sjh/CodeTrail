@@ -48,7 +48,7 @@
 
 ## 5. 文档与基线
 
-- [ ] 5.1 更新规则、流程与基线并重新登记哈希
+- [x] 5.1 更新规则、流程与基线并重新登记哈希
   - Files: `.viberigor/rules/project.md`、`.viberigor/workflow/engineering.md`、`.viberigor/rules/scopes/frontend.md`、`.viberigor/artifacts/project/context/baseline.md`、`.viberigor/manifest.json`
   - Steps: 先 `manifest.mjs verify` 核对哈希；把“没有前端测试/Lint/CI”改为实际状态，命令表加 `npm run lint`、`npm test`；`frontend.md` 的验证节加这两个命令；`baseline.md` 加前端测试与 Lint 的结果、`npm audit` 结论、CI 未在 GitHub 上验证；`manifest.mjs record` 改过的文件
   - Verify: `node .claude/skills/vr-onboard/scripts/manifest.mjs verify` 全部 ok；文档中不再出现“没有前端测试”“没有 Lint”“没有 CI”的现状描述
@@ -57,7 +57,7 @@
 
 ## 6. 集成检查
 
-- [ ] 6.1 全量命令与测试有效性复核
+- [x] 6.1 全量命令与测试有效性复核
   - Files: `.viberigor/changes/add-frontend-tests-and-ci/verification.md`
   - Steps: 依次运行 `npm ci`、`npm run lint`、`npm test`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml`，记录命令、退出码和测试数；确认 `cargo test` 仍是 24 passed
   - Verify: 六条命令退出码全为 0；`cargo test` 输出 `24 passed`

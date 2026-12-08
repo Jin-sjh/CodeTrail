@@ -2,7 +2,7 @@
 
 ## 项目命令与文档位置
 
-CodeTrail 是 Tauri 2 桌面应用：前端 React 18 + TypeScript + Vite，后端 Rust（`src-tauri/`）。后端有 24 个 Rust 单元测试；前端没有测试框架和 Lint；仓库没有 CI。
+CodeTrail 是 Tauri 2 桌面应用：前端 React 18 + TypeScript + Vite，后端 Rust（`src-tauri/`）。后端有 24 个 Rust 单元测试；前端有 Vitest 测试和 ESLint；CI 在 `.github/workflows/ci.yml`（Windows、macOS、Ubuntu，尚未在 GitHub 上实际运行过）。
 
 | 用途 | 命令或位置 |
 |---|---|
@@ -11,7 +11,8 @@ CodeTrail 是 Tauri 2 桌面应用：前端 React 18 + TypeScript + Vite，后�
 | 前端构建（含类型检查） | `npm run build`，即 `tsc -b && vite build` |
 | 桌面应用开发 / 打包 | `npm run tauri dev` / `npm run tauri build` |
 | Rust 检查 | `cargo check --manifest-path src-tauri/Cargo.toml` |
-| 前端测试 / Lint | 没有（未配置） |
+| 前端测试 | `npm test`（Vitest） |
+| 前端 Lint | `npm run lint`（ESLint；警告不让 CI 失败，错误才失败） |
 | Rust 测试 | `cargo test --manifest-path src-tauri/Cargo.toml` |
 | 项目概况 | `.viberigor/artifacts/project/context/overview.md`（前置阶段 1 产出） |
 | 架构 | `.viberigor/artifacts/project/architecture/architecture.md`（前置阶段 2 产出） |

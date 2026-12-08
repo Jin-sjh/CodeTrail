@@ -20,4 +20,6 @@
 
 ## 验证
 
-改动后运行 `npm run build`，它包含 `tsc -b` 类型检查。涉及与后端交互的功能再用 `npm run tauri dev` 实际操作一遍。
+改动后运行 `npm run lint`、`npm test` 和 `npm run build`（后者包含 `tsc -b` 类型检查，测试文件也在检查范围内）。涉及与后端交互的功能再用 `npm run tauri dev` 实际操作一遍。
+
+测试放在被测文件旁边，命名为 `*.test.tsx`；对后端的调用只在 `src/utils/tauri.ts` 这一处打桩（`vi.mock`），桩的返回值使用 `src/types.ts` 的类型。测试只用桩数据，不读取用户真实数据。
