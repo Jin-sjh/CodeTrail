@@ -19,4 +19,11 @@
 | Tauri 后端目录规则 | [rules/scopes/tauri-backend.md](rules/scopes/tauri-backend.md) |
 | Claude Code 规则加载入口 | `.claude/rules/frontend.md`、`.claude/rules/tauri-backend.md` |
 
-前置阶段的产物（项目概况、架构、测试基线）和需求目录 `changes/`、正式规格 `specs/` 尚未产生，产生后在这里补充索引。
+前置阶段的产物：
+
+- [项目概况](artifacts/project/context/overview.md)
+- [测试基线](artifacts/project/context/baseline.md)
+- [架构](artifacts/project/architecture/architecture.md)
+- [领域术语表](artifacts/project/architecture/domain-model.md)
+
+没有生成 ADR，因为没有能从代码或文档确认的重要决策。需求目录 `changes/`、正式规格 `specs/` 尚未产生，产生后在这里补充索引。

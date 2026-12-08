@@ -41,10 +41,20 @@
 依据：`package.json`、`tsconfig.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和现有源码。
 
 - 技术栈是 Tauri 2（Rust 后端）加 React 18、TypeScript（`strict`）、Vite 6、Tailwind CSS 3。前端与后端只通过 Tauri 命令（`invoke`）通信，契约的细节见两份目录规则。
-- 项目目前没有测试、Lint 和 CI。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
+- 后端有 24 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests` 与 `mod feature_tests`）；前端没有测试框架和 Lint；仓库没有 CI。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
 - 仓库里有历史遗留的受版本控制文件：`src-tauri/src/main.rs.bak`、`tsconfig.tsbuildinfo`、根目录的 QA 报告和 `figma-flow-visualization.html`。它们不在任何任务范围内时不动、不删，发现问题告诉用户。
 - 提交信息沿用现有历史的写法：`<类型>: <中文描述>`，如 `feat: 增强文件处理与数据可视化`。
 - 面向用户的界面文案和项目文档用中文。
+
+## 架构约束
+
+依据：`.viberigor/artifacts/project/architecture/architecture.md`。
+
+- 后端只读访问外部 AI 工具的数据：SQLite 一律用 `SQLITE_OPEN_READ_ONLY` 打开。唯一的写操作是 `save_file_content`，新增写入的命令要先在设计里写明路径范围。
+- 工具显示名 `Cursor`、`CodeBuddy`、`Claude Code` 是前后端共用的隐式主键（后端 `match`、`tool_name` 字段，前端 `toolMeta` 与过滤条件）。改名要前后端同时改，并补测试。
+- 新命令必须同时写进 `main.rs` 的 `generate_handler!`，并在 `src/types.ts` 中声明返回类型。
+- 仪表盘的“活动趋势”图是模拟数据（`src/pages/Dashboard.tsx` 中的 `Math.random()`），不能当作真实统计使用。
+- `open_path` 调用的是 macOS 的 `open`，打包目标也只有 `dmg`。
 
 ## 工程流程与恢复入口
 
@@ -91,9 +101,10 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 | 改了 | 跑 | 检查状态（已接入必经入口／只能手工运行／待接入） |
 |---|---|---|
 | `src/**`（TypeScript、TSX、CSS） | `npm run build`（类型检查加构建） | 只能手工运行 |
-| `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；本机尚未实际运行过，待前置阶段 3 确认 |
+| `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
+| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（24 个测试） | 只能手工运行；2026-12-08 在本机通过（24 passed） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |
-| 行为逻辑 | 项目没有测试框架 | 待接入，前置阶段 3 评估 |
+| 前端行为 | 项目没有前端测试框架 | 待接入；引入会新增依赖，需用户同意 |
 
 - 说“做完”前报实际跑过的命令和结果；没跑或跑不了要说明原因。
 
