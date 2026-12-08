@@ -45,12 +45,12 @@ CodeTrail 目前是三个工具（Cursor、CodeBuddy、Claude Code）的只读�
 - 验收：对白名单外路径、`..` 穿越、越界符号链接的调用返回明确错误（测试覆盖）；含密钥的 fixture 文件默认展示为遮蔽值；现有合法读写流程保持可用。
 - 风险：这会改变现有命令的行为（公共契约），需要保留合法场景并在设计阶段逐项确认。
 
-### R4 Windows 与 macOS 双平台（P0，预估 L3）
+### R4 Windows、macOS、Linux 多平台（P0，预估 L3）
 
 - 现状：`open_path` 调用 `open`（`main.rs:455`）；Cursor 数据路径是 `~/Library/Application Support/...`（`Tools.tsx:510,518` 及后端）；`tauri.conf.json` 打包目标只有 `dmg`。
-- 要求：按操作系统选择打开方式与数据路径（Windows 用 `%APPDATA%`），路径显示由后端提供而不是前端硬编码；打包目标补上 Windows 安装包。
-- 验收：在 Windows 与 macOS 上 `cargo test` 通过；Windows 下仪表盘和工具页能显示已安装工具；`open_path` 在两个平台都能打开目录。
-- 待确认：Linux 是否需要。各工具在 Windows 上的实际数据位置要逐个核实（6 节）。
+- 要求：按操作系统选择打开方式与数据路径（Windows 用 `%APPDATA%`，Linux 用 `xdg-open` 与 XDG 目录），路径显示由后端提供而不是前端硬编码；打包目标补上 Windows 与 Linux 的安装包。
+- 验收：在三个平台上 `cargo test` 通过（Linux 可用 CI 验证）；Windows 下仪表盘和工具页能显示已安装工具；`open_path` 在两个平台都能打开目录。
+- 待确认：各工具在 Windows 与 Linux 上的实际数据位置要逐个核实（6 节）；Linux 是否确有这些工具的版本也要确认。
 
 ### R5 工具适配层（P1，预估 L3）
 
@@ -89,8 +89,8 @@ CodeTrail 目前是三个工具（Cursor、CodeBuddy、Claude Code）的只读�
 
 ### R6 依赖与文档整理（P1，预估 L1）
 
-- 现状（来自 `overview.md` 与 `baseline.md`）：`chrono`、`home` 未使用（`Cargo.toml:22,24`）；`react`/`react-dom` 未在 `package.json` 声明；`zustand`、TanStack Router 声明但未使用；README 的目录结构与技术栈说明过期；4 个后端命令前端未调用。
-- 要求：删除未用依赖；显式声明 react 与 react-dom；README 改成与实际一致；对 4 个未调用命令逐个决定保留、接入或删除。
+- 现状（来自 `overview.md` 与 `baseline.md`）：`chrono`、`home` 未使用（`Cargo.toml:22,24`）；`react`/`react-dom` 未在 `package.json` 声明；`zustand`、TanStack Router 声明但未使用；README 的目录结构与技术栈说明过期；4 个后端命令前端未调用（处理见 R5）。
+- 要求：删除未用依赖；显式声明 react 与 react-dom；README 改成与实际一致；4 个未调用命令不在此处理：并入 R5 适配层，迁移完成后删除（已决定）。
 - 验收：`npm run build`、`cargo check`（无未使用依赖警告）、`cargo test` 通过；README 与实际结构一致。
 - 说明：改 `package.json` 与 lock 前需用户同意。
 
@@ -121,7 +121,7 @@ CodeTrail 目前是三个工具（Cursor、CodeBuddy、Claude Code）的只读�
 R1 ─┐
 R2 ─┼─ 快速修复，先行（用户确认 R2 目录后进行）
 R6 ─┘
- └─► R7 测试与 CI ─► R3 安全 ─► R4 双平台 ─► R5 适配层 ─► R5b 自定义 agent ─► R8 详情      （R9 具体接入：后续按需）
+ └─► R7 测试与 CI ─► R3 安全 ─► R4 多平台 ─► R5 适配层 ─► R5b 自定义 agent ─► R8 详情      （R9 具体接入：后续按需）
 ```
 
 - R3、R4 会改公共契约，先于 R5，避免在旧结构上重复适配。
@@ -148,13 +148,18 @@ CC Switch 偏“写”：切换 provider，统一管理多工具的 MCP、提示
 4. （仅影响适配层的通用性设计，不阻塞本版）Qoder、Codex CLI 等产品的本地数据位置与格式；基于 VS Code 的商业产品是否都用 `state.vscdb` 存对话。
 5. 配置文件里的密钥键名与形态，用于设计脱敏规则。
 
-## 7. 需要用户决定的问题
+## 7. 已决定与待决定
 
-1. 目标平台：Windows + macOS，还是也要 Linux？
-2. 是否要做 CC Switch 那样的写侧能力（切换 provider、管理 MCP/Skills）？建议本版不做，R3 完成后再评估。
-3. 适配层要用哪几种存储形态做通用性验证？默认用 SQLite 型、JSONL/JSON 型、Markdown/目录型三个 fixture，是否需要补充？
-4. 4 个未被前端调用的后端命令：保留、接入还是删除？
-5. R7 是否同意新增前端测试框架、Lint、CI 依赖？
-6. 文件操作的允许范围：只限三个工具的数据目录和已扫描项目，是否合适？
-7. 自定义 agent（R5b）：你自己开发的 agent 把数据存成什么形式（JSON、JSONL、SQLite、Markdown、日志文本）？请给 1–2 个真实样例（脱敏后），用来决定声明格式要支持哪些数据源。
-8. 自定义 agent 是否还要采集“实时/运行状态”（如进程是否在跑），还是只读它落盘的文件？本版按只读落盘文件设计。
+### 已决定（2026-12-08）
+
+1. 目标平台：Windows、macOS、Linux 三个平台（R4 的范围随之扩大：Linux 的数据路径、`xdg-open`、deb/AppImage 打包，CI 增加 Linux）。
+2. 4 个未被前端调用的命令：并入适配层后删除。R5 迁移期间保留兼容，迁移完成后删除（R6 不单独删除它们）。
+3. R7：同意新增前端测试框架、Lint 和 GitHub Actions CI。
+4. R3 允许范围：三个工具的数据目录、已扫描的项目目录、自定义 agent 的数据根目录；其余路径一律拒绝，写入需二次确认。
+5. 本版范围：只交付适配层与 R1–R8，不接入具体新产品；写侧能力（切换 provider 等）本版不做。
+
+### 待决定
+
+1. 适配层要用哪几种存储形态做通用性验证？默认用 SQLite 型、JSONL/JSON 型、Markdown/目录型三个 fixture，是否需要补充？
+2. 自定义 agent（R5b）：你自己开发的 agent 把数据存成什么形式（JSON、JSONL、SQLite、Markdown、日志文本）？请给 1–2 个真实样例（脱敏后），用来决定声明格式要支持哪些数据源。
+3. 自定义 agent 是否还要采集“实时/运行状态”（如进程是否在跑），还是只读它落盘的文件？本版按只读落盘文件设计。
