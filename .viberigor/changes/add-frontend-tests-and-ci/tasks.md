@@ -10,7 +10,7 @@
 
 ## 2. 测试框架与首批测试
 
-- [ ] 2.1 安装 Vitest 3、jsdom、Testing Library，并建立配置与脚本
+- [x] 2.1 安装 Vitest 3、jsdom、Testing Library，并建立配置与脚本
   - Files: `package.json`、`package-lock.json`、`vitest.config.ts`、`src/test/setup.ts`
   - Steps: 安装 devDependencies（`vitest@^3`、`jsdom`、`@testing-library/react`、`@testing-library/jest-dom`、`@testing-library/user-event`）；写 `vitest.config.ts`（jsdom、`globals: false`、`setupFiles`）；`setup.ts` 引入 `@testing-library/jest-dom/vitest`；加脚本 `"test": "vitest run"`；写一个只断言 `1 + 1 = 2` 的冒烟测试验证框架可运行后删除
   - Verify: `npm test` 退出码 0 且发现冒烟测试；`npm run build` 退出码 0
