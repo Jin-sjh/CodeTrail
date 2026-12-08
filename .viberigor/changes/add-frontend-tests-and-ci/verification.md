@@ -90,4 +90,4 @@
 | 发布 | | |
 | 发布后验证 | | |
 
-本任务记下的范围外问题：`Tools.tsx:280` 的 `useEffect` 缺少依赖 `handleSaveFile`（react-hooks/exhaustive-deps 警告），尚未记入 `issues.md`，待阶段 6 向用户确认
+本任务记下的范围外问题：I-001（`Tools.tsx` Ctrl/Cmd+S 可能保存过期内容，高，待提交）、I-002（`tsconfig.tsbuildinfo` 被跟踪，低，待提交）；I-003（`@types/react` 与 react 19 不一致，低，待提交）来自 R6。提交到问题跟踪系统需你当次同意，在阶段 6 询问。
