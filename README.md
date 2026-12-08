@@ -26,11 +26,10 @@ CodeTrail 是一款基于 Tauri 开发的桌面应用程序，专门用于可视
 ## 🚀 技术栈
 
 ### 前端技术
-- **框架**: React 18 + TypeScript
+- **框架**: React 19 + TypeScript
 - **构建工具**: Vite 6
 - **样式方案**: Tailwind CSS 3 + PostCSS
-- **状态管理**: Zustand
-- **路由管理**: TanStack Router
+- **页面切换**: 组件内 `useState`（没有引入路由库和全局状态库）
 - **图表库**: Recharts
 - **图标库**: Lucide React
 
@@ -90,13 +89,12 @@ CodeTrail/
 │   ├── pages/              # 页面组件
 │   │   ├── Dashboard.tsx   # 仪表盘页面
 │   │   └── Tools.tsx      # 工具管理页面
-│   ├── utils/              # 工具函数
+│   ├── utils/              # 前端调用后端的入口（tauri.ts）
 │   ├── App.tsx             # 主应用组件
 │   ├── main.tsx            # 应用入口
 │   ├── types.ts            # TypeScript 类型定义
 │   └── index.css           # 全局样式
 ├── src-tauri/              # Tauri 后端代码 (Rust)
-├── public/                 # 静态资源
 ├── index.html              # HTML 入口
 ├── package.json            # 项目配置
 ├── tsconfig.json           # TypeScript 配置
@@ -108,10 +106,9 @@ CodeTrail/
 ## 🎯 功能模块
 
 ### 1. 仪表盘 (Dashboard)
-- 展示 AI 工具使用统计
-- 活动日志时间线
-- 项目数据概览
-- 最近会话记录
+- 工具状态与使用统计（会话数、操作数、记忆数）
+- 各工具会话数、操作数、记忆分布图表
+- 活动趋势暂无数据来源，目前显示空状态
 
 ### 2. 工具管理 (Tools)
 - 检测已安装的 AI 编程工具
@@ -120,9 +117,7 @@ CodeTrail/
 - 管理工具生成的数据文件
 
 ### 3. 设置 (Settings)
-- 应用配置管理
-- 数据路径设置
-- 界面主题切换
+- 目前只有“开发中”占位，尚未实现
 
 ## 📝 数据类型定义
 

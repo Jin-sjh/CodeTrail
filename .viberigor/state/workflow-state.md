@@ -1,0 +1,156 @@
+# 工程工作流执行记录
+
+每次开始工作先读本文件。每步开始前把状态改为“进行中”，结束后立即写结果。新的执行段追加在后面，保留以前的记录。
+
+## 当前摘要
+
+- 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
+- 活跃执行段：执行段 4（R7 前端测试与 CI，L2），阶段 6 交付进行中（等待推送结果与用户开 PR）
+- 分支：main
+- 当前阶段与步骤：R7 阶段 4 已完成（7 个任务全部打勾并提交），下一步阶段 5 回归与审查；执行段 3（R1、R6，L1）已完成（13a6a91）；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
+- 当前需求及其目录：`.viberigor/changes/add-frontend-tests-and-ci/`；任务起点提交 cf321c0；最近提交 e1172cd
+- 本任务起点提交与最近一次提交：无任务；接入 67b1707；阶段 1 `7f818f7`；阶段 2 `3e823df`；阶段 3 `ef57170`；收尾提交见下
+- 阻塞与所需输入：(a) 安装 Visual Studio Build Tools（C++ 桌面开发组件）以提供 `link.exe`，之后才能跑 `cargo check` 和 `cargo test`，等用户同意；(b) 是否引入前端测试框架（会新增依赖）；(c) `architecture.md`、`domain-model.md` 的“待确认”问题；(d) `npm audit` 报告的 8 个漏洞是否单独处理
+- 决定（2026-12-06）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
+- 待办（未阻塞收尾，留给后续任务）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
+- 下一动作：等待用户给出下一个任务
+- 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
+- 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
+- 验证边界：本机只能用读代码和 `npm run build` 验证；Rust 相关改动在外部设备验证前不算通过
+- 最后更新时间：2026-12-05
+
+## 执行段 2
+
+- 类型：前置阶段（代码库扫描）
+- 目标与范围：阶段 1 代码库扫描，产物 `.viberigor/artifacts/project/context/overview.md`；不改业务代码
+- 开始时间：2026-12-05
+- 结束时间：待定
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S2-1 | 代码库扫描 | 读执行记录、流程、规则、目录规则；读前后端源码与 `main.rs` 命令清单、测试模块；核对 git 状态 | 主执行者直接做 | 已完成 | `git status` 干净；`main.rs` 注册 13 个命令、内嵌 15 个 `#[test]`；前端 `invoke` 调用 10 处 | 无 |
+| S2-2 | 写概况并自检门禁 | 按概况模板填写；已验证与未知分开标注；给出构建与测试命令 | 主执行者直接做 | 已完成 | `overview.md` 已写；门禁：核心功能、主链路、命令均有，构建与测试标为“未运行” | 无 |
+| S2-3 | 用户确认、提交阶段 1 | 阶段小结；用户确认后提交 | 无 | 已完成 | 用户确认；提交 `7f818f7 docs: 添加前置阶段 1 代码库概况` | 无 |
+| S2-4 | 架构还原 | 写 `architecture.md`、`domain-model.md`；判断是否需要 ADR（无可确认的决策则不写） | 主执行者直接做；术语按领域建模的格式 | 已完成（待用户确认） | `architecture/architecture.md`、`architecture/domain-model.md` 已写；未写 ADR，原因见 architecture 的“兼容约束与已确认的决策” | 等用户确认后提交 |
+| S2-5 | 阶段 2 门禁自检 | 后续修改能在架构文档中找到模块边界和契约 | 主执行者直接做 | 已完成 | 模块表（后端 9 段、前端 6 个模块）、接口契约表（9 个前端调用命令 + 4 个未调用命令）、数据格式逐个核对 | 无 |
+
+### 事件历史
+
+- `2026-12-05` `S2-1`：读取执行记录，发现接入文件已提交（67b1707），记录中的“未提交”已过时。
+- `2026-12-05` `S2-1`：`mcp__terminal__run_in_terminal` 拒绝含管道的命令，改用 Bash 工具。
+- `2026-12-05` `S2-2`：`overview.md` 写入；未安装依赖，构建与测试均未运行。
+- `2026-12-05` `S2-3`：用户确认阶段 1；只提交了 `overview.md` 和本执行记录，提交号 `7f818f7`，工作区干净。
+- `2026-12-05` `S2-4`：读取 `main.rs` 统计逻辑与前端调用参数，核对 Dashboard 的活动趋势数据来源。发现 `Dashboard.tsx:35–54` 的活动趋势用 `Math.random()` 生成，是模拟数据，已记入架构的待确认问题。
+- 阶段 2 中未写 ADR：没有能从代码或文档确认理由的重要决策。
+- `2026-12-05` `S2-6`：用户确认阶段 2 并提交，提交号 `3e823df docs: 添加前置阶段 2 架构还原与领域术语`。
+
+### 前置阶段 3（测试基线）
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S3-1 | 环境核对 | node、npm、cargo 版本 | 主执行者 | 已完成 | Node v24.21.0、npm 12.2.3；cargo/rustc 未安装 | 等用户决定是否安装 Rust |
+| S3-2 | 依赖安装与前端构建 | `npm install`、`npm run build` | 主执行者 | 已完成 | install exit 0，未改 lock；build exit 0，`vite build` 4.89 秒，chunk 超过 500 kB 警告 | 无 |
+| S3-3 | Rust 检查与测试 | `cargo check`、`cargo test` | 主执行者 | 已完成（2026-12-08，本机） | `cargo check` exit 0（2 条未使用依赖警告）；`cargo test` exit 0，24 passed（含特征测试） | 无 |
+| S3-4 | 关键模块特征测试 | 只用临时目录，覆盖项目扫描、文件读写与大小限制、目录列表 | 主执行者 | 已完成 | `main.rs` 的 `feature_tests` 模块，9 个测试；`cargo test` 24 passed | 无 |
+| S3-5 | 写基线并自检门禁 | `baseline.md` 按模板填写；每个失败可判断是新增还是历史遗留 | 主执行者 | 已完成 | `context/baseline.md` 已写：前端构建、Rust 检查与测试、特征测试的结果均已记录；无已知失败 | 无 |
+| S3-6 | 阶段 3 提交 | 用户确认后提交 | 无 | 已完成 | 提交 `ef57170 test: 添加后端特征测试并建立测试基线` | 无 |
+| S2-收尾 | 收尾 | 用前置阶段产出回填 `project.md`、`engineering.md` 的命令与“没有测试”的描述，`README.md` 索引，重新登记哈希 | 主执行者直接做（vr-onboard 的 manifest 脚本） | 已完成 | `project.md` 增加架构约束，验证表更新；`engineering.md` 命令表更新；`README.md` 列出四份产物；`manifest.mjs record` 登记 3 个文件，`verify` 全部 ok，`version` 为 0.5.0、step none | 无 |
+
+### 事件历史（阶段 3）
+
+- `2026-12-05` `S3-2`：`npm install` 成功，`npm audit` 报告 8 个漏洞，未处理。`esbuild` 的 postinstall 脚本被阻止，构建仍通过。
+- `2026-12-05` `S3-2`：`npm run build` 通过，`tsc -b` 与 `vite build` 都没有报错。
+- `2026-12-05` `S3-1`：`cargo` 不在 Git Bash 和 PowerShell 的 PATH 中，`~/.cargo/bin` 不存在。安装 Rust 工具链是系统级改动，等用户同意。
+- 未运行 `npm install`，因为依赖安装与构建属于前置阶段 3，本阶段不做。
+
+### 阶段 1 小结（待用户确认）
+
+1. **产物**：`.viberigor/artifacts/project/context/overview.md`
+2. **验证**：只读扫描；`git status` 干净；未运行任何构建或测试命令（`node_modules`、`target` 均不存在）。
+3. **未解决**：见 `overview.md` 的“未验证事项”十条，要点：`react`/`react-dom` 未在 `package.json` 声明；`zustand`、TanStack Router 未使用；Rust 测试与规则“没有测试”不一致；`memory`/`memery` 路径不一致；未被前端调用的 4 个命令；`open_path` 仅 macOS；构建状态未知。
+4. **下一阶段**：前置阶段 2 架构还原，输出 `architecture.md`、`domain-model.md`。
+
+## 执行段 3
+
+- 类型：任务（R1 去掉模拟数据、R6 依赖与文档整理），等级 L1
+- 目标与范围：来源见 `optimization-requirements-v1.md` 的 R1、R6；R2 等其余项不在本段
+- 开始时间：2026-12-08
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S3-1 | 实现 R1 | `Dashboard.tsx` 去掉 `generateActivityData` 与折线图，趋势卡片显示“暂无按日期统计的活动数据” | 主执行者 | 已完成 | `grep Math.random src` 无结果；`npm run build` exit 0 | 无 |
+| S3-2 | 实现 R6 | 删除 `Cargo.toml` 的 `home`、`chrono`；`package.json` 去掉 `zustand`、`@tanstack/react-router`，声明 `react`、`react-dom`（^19.2.7，与锁文件已装版本一致）；README 技术栈、目录、功能说明改为与实际一致 | 主执行者 | 已完成 | `npm install` exit 0，移除 11 个包；`cargo check` exit 0；`cargo test` 24 passed | 无 |
+| S3-3 | 同步规则 | `project.md` 的“活动趋势是模拟数据”改为空状态说明；重新登记哈希 | 主执行者 | 已完成 | `manifest.mjs verify` 全部 ok | 无 |
+
+### 事件历史
+
+- `2026-12-08` `S3-2`：锁文件里 react 实际是 19.2.7，而 README 与 `@types/react` 写的是 18。声明按已装版本 19 写，避免运行时变化；`@types/react`/`@types/react-dom` 仍是 ^18.3，版本不一致，作为范围外问题留待处理。
+- `2026-12-08` `S3-1`：后端没有按日期的活动数据，Cursor 数据库是否有可用时间戳未核实，所以先下线趋势曲线而不是估算。
+
+## 执行段 4
+
+- 类型：任务（R7 前端测试与 CI），等级 L2
+- 目标与范围：见 `changes/add-frontend-tests-and-ci/proposal.md`
+- 开始时间：2026-12-08
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S4-1 | 1 需求 | `proposal.md` | vr-spec-propose | 已完成 | 提交 283d385 | 无 |
+| S4-2 | 2 方案 | `design.md` | vr-spec-propose | 已完成 | 提交 c433dbb；ESLint 版本在实施时由 9 改为 10 并更正 | 无 |
+| S4-3 | 3 任务 | `tasks.md`（skip_specs） | vr-spec-propose | 已完成 | 提交 cf321c0 | 无 |
+| S4-4 | 4 开发 | 7 个任务逐个实现并验证 | 主执行者 | 已完成 | 提交 b95b2ec、2a867f4、e804d2d、92be65f、78da969、89feed3、e1172cd；`verification.md` 有逐任务记录 | 阶段 5 |
+| S4-5 | 5 回归与审查 | 规格一致性（skip_specs，不适用）、六类验证、审查 | vr-code-review-and-quality、vr-issue-capture | 已完成 | 提交 d93027b、97243e7；审查发现 Vitest 3 的漏洞（已升到 5）、CI 权限、tsbuildinfo 等并修复；记下 I-001 至 I-003 | 无 |
+| S4-6 | 6 交付 | 变更说明、推送、PR、范围外问题 | vr-git-workflow-and-versioning | 进行中 | 用户选择：新建分支推送、自己开 PR；范围外问题全部暂缓 | 推送后阶段 7 沉淀与归档 |
+
+## 安装结果
+
+| Skill | 结果（已安装／缺失） | 是否已实测（Agent 在会话里按名称加载过并照它执行过） | 备注 |
+|---|---|---|---|
+| vr-onboard | 已安装 | 已实测 | 本次接入由它调度 |
+| vr-workflow-setup | 已安装 | 已实测 | 本次按它的说明生成流程正文 |
+| vr-rule-system | 已安装 | 已实测 | 本次按它的说明生成规则 |
+| 其余 vr-* Skill（引擎对照表中的 35 个） | 已安装 | 待验证 | 目录名与 `SKILL.md` 的 `name` 一致；在流程里第一次实际用到时改为已实测 |
+
+核对备注：
+
+- Node v24.21.0、npm 12.2.3、Git 2.56.1 均满足要求。
+- 用户级技能目录（`~/.claude/skills/`）里有 `grilling`、`grill-me`，与 `vr-grilling` 去掉前缀后同名或功能相近，不会覆盖 `vr-` 版本，但可能让 Agent 选错，建议停用或卸载；是否处理由用户决定。
+- 目标 Agent（Claude Code 桌面版）有浏览器工具，浏览器测试不退化。
+- 目录规则加载入口 `.claude/rules/*.md` 已写入，是否被 Claude Code 实际加载：待验证。
+
+## 执行段 1
+
+- 类型（接入／升级／前置阶段／首版建设／任务）：接入
+- 目标与范围：完整接入，目标 Agent 为 Claude Code，历史项目
+- 关联需求或任务编号、需求目录：无
+- 任务等级（L0–L4）：不适用
+- 开始时间：2026-12-05
+- 结束时间：2026-12-05
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S1-1 | 确定范围、读协议和现状 | 目标项目、范围、Agent、项目类型明确；列出文件清单 | vr-onboard | 已完成 | 用户确认工作区带着未提交改动继续、确认规则计划 | 无 |
+| S1-2 | 安装核对 | 引擎对照表的每个 Skill 都已安装 | vr-onboard | 已完成 | 逐个核对 `SKILL.md` 的 `name`，无缺失 | 无 |
+| S1-3 | 配置工作流、建设规则 | 流程正文、项目版 Engine、模板、规则正文、两份目录规则 | vr-workflow-setup、vr-rule-system | 已完成 | `.viberigor/workflow/`、`.viberigor/rules/` 已写入 | 无 |
+| S1-4 | 写入口并验收 | 入口区块、登记哈希、验收 | vr-onboard | 已完成 | `manifest.mjs verify` 全部 ok，`version` 的 step 为 none | 无 |
+
+### 事件历史
+
+- `2026-12-05 20:10` `S1-1`：读取协议和两个模块的说明；调查仓库，没有测试、Lint 和 CI。
+- `2026-12-05 20:15` `S1-1`：用户选择带着未提交的 `.claude/` 和 `skills-lock.json` 继续，并同意规则计划。
+- `2026-12-05 20:25` `S1-3`：生成流程正文时 shell 把文档里的反引号当命令执行，表格被写坏；检查确认无副作用（工作区只多了 `.viberigor/`），随后重写了“项目命令与文档位置”一节。
+- `2026-12-05 20:35` `S1-4`：登记 15 个受管文件并写入版本 0.5.0，`verify` 全部 ok。
+
+### 本次交付
+
+- 已交付范围与证据：`.viberigor/`（README、manifest、流程正文、Engine、6 份模板、规则正文、2 份目录规则、本记录）、`CLAUDE.md` 受管区块、`.claude/rules/` 两个加载入口。
+- 剩余事项：前置阶段 1–3 未执行；`cargo check` 尚未实际运行；目录规则的自动加载待在会话里实测。
+- 下次从哪里开始：用户提出后从前置阶段 1（代码库扫描）开始。

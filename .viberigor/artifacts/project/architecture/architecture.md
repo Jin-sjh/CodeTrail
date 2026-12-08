@@ -1,0 +1,148 @@
+# 架构
+
+本文按代码的实际结构还原现状（依据：`src/**`、`src-tauri/src/main.rs`、`src-tauri/tauri.conf.json`、`package.json`、`README.md`）。历史原因无法从代码或文档确认的写“待确认”。
+
+## 技术栈与选型
+
+| 选择 | 理由 | 考虑过的其他方案 |
+|---|---|---|
+| Tauri 2 桌面应用 | README 核心特性写“体积小、性能高”；前端通过 `invoke` 调用 Rust 命令，可直接读本机文件和 SQLite | 待确认 |
+| Rust 后端，全部在 `main.rs` | 读取本地数据库和文件系统由后端完成，前端不直接接触路径以外的系统能力（但文件命令接受任意路径，见接口契约） | 待确认 |
+| rusqlite 0.31（`bundled`） | 以只读方式读取 Cursor、CodeBuddy 的 SQLite 数据库；`bundled` 表示自带 SQLite，不依赖系统库 | 待确认 |
+| React 18 + TypeScript（strict）+ Vite 6 | 现有前端框架，`package.json` 与 `tsconfig.json` 体现 | 待确认 |
+| Tailwind CSS 3 + 自定义 `dark-*` 色板 | README 写“深色主题”；`tailwind.config.js` 定义色板 | 待确认 |
+| Recharts | 仪表盘图表 | 待确认 |
+| zustand、@tanstack/react-router | **已声明但源码未使用**，现状是 `useState` 切换页面（见 `src/App.tsx`）。这是历史遗留的依赖，还是计划中的方案，待确认 | 待确认 |
+
+## 模块
+
+### 后端（`src-tauri/src/main.rs`，单文件 1648 行）
+
+后端没有分模块，按功能分段放在同一文件中。逻辑上的模块如下：
+
+| 模块（文件内分段） | 职责 | 依赖 | 对外提供 |
+|---|---|---|---|
+| 数据结构（`:9–91`） | 前后端共享的 serde 结构体 | serde | 被命令返回 |
+| 辅助函数（`:95–116`） | `gen_id`、`now_ts`、`mod_time` | std | 内部使用 |
+| 工具扫描（`:121–240`） | `scan_cursor`、`scan_codebuddy`、`scan_claude`：生成时间线条目 `AITimelineItem` | 文件系统、rusqlite | 命令（前端未调用，见未验证事项） |
+| 工具状态与统计（`:242–444`） | `get_tools_status`、`get_stats` | 文件系统、rusqlite | 两个命令，被仪表盘和工具页使用 |
+| 文件操作（`:446–527`） | `open_path`、`read_file_content`、`save_file_content`、`list_dir_contents` | 文件系统、系统命令 `open` | 四个命令，被工具页使用 |
+| 活动日志（`:529–878`） | `get_activity_logs`：按 `tool_name` 分支（`Cursor` / `CodeBuddy` / `Claude Code`）汇总日志 | 文件系统、rusqlite | 命令，被工具页使用 |
+| Cursor 对话（`:880–1072`） | `get_cursor_conversation_files`、`get_cursor_conversation_detail`：解析 `state.vscdb` 中的 composer 与 bubble | rusqlite | 两个命令，详情被工具页使用 |
+| 项目扫描（`:1074–1332`） | `scan_project_for_tool`、`scan_project_data`：遍历用户项目目录 | 文件系统 | 命令，被工具页使用 |
+| 单元测试（`:1333–1626`） | `#[cfg(test)]` 模块 | — | — |
+| 入口（`:1628–1648`） | 注册插件和 13 个命令 | tauri | 应用启动 |
+
+`lib.rs` 只有注释，用于满足 `cdylib` 的 crate-type 要求，不含逻辑。
+
+### 前端（`src/`）
+
+| 模块 | 职责 | 依赖 | 对外提供 |
+|---|---|---|---|
+| `main.tsx` | 挂载 React 根节点（`StrictMode`） | `App` | — |
+| `App.tsx` | 布局；用 `useState<TabType>` 切换页面 | `Sidebar`、`Dashboard`、`Tools` | — |
+| `components/Sidebar.tsx` | 导航按钮 | `types.ts` | — |
+| `pages/Dashboard.tsx`（320 行） | 工具卡片、统计图表、活动趋势（模拟数据，见未验证事项） | `utils/tauri.ts`、`types.ts`、Recharts | — |
+| `pages/Tools.tsx`（1181 行） | 工具列表、项目数据、活动日志、目录浏览、文件查看与编辑、Cursor 对话详情 | `utils/tauri.ts`、`types.ts` | — |
+| `types.ts` | 与 Rust 结构体对应的 TypeScript 类型 | — | 被页面导入 |
+| `utils/tauri.ts` | 只重导出 `invoke`，是唯一的后端调用入口 | `@tauri-apps/api/core` | `invoke` |
+
+`Tools.tsx` 体量最大，把列表、详情、文件查看、编辑、对话详情放在同一个组件中，没有拆分。这是现状，不在本阶段处理。
+
+## 数据流
+
+```
+本机数据（只读）                 Rust 命令（main.rs）                  前端页面
+~/.cursor/ai-tracking/*.db  ─┐
+~/.cursor/plans             ─┤
+~/.codebuddy/memery         ─┤   扫描、只读查询、解析 JSON/SQLite   ──invoke/JSON──>  Dashboard.tsx
+CodeBuddy CN/automations.db ─┼──> 返回 serde 结构体                                   Tools.tsx
+~/.claude（配置、CLAUDE.md）─┤                                                         │
+<用户项目>/.cursor 等       ─┘                                                         ▼
+                                                                                   React 状态，
+文件系统（任意路径，读写）  <── read/save/list/open 命令 <── Tools.tsx 的文件视图    渲染
+```
+
+- **没有自己的持久化**：应用不写数据库，不缓存扫描结果。每次进入页面或点击“重新扫描”都重新读取本机数据。
+- **写操作只有一个**：`save_file_content` 可以覆盖任意路径的文件，由工具页的编辑功能调用。
+- **没有后台任务**：所有读取都由前端触发。
+
+## 实体与关系
+
+核心实体和它们之间的关系。术语定义见 [domain-model.md](domain-model.md)。
+
+- **工具（Tool）**：三个固定值之一——`Cursor`、`CodeBuddy`、`Claude Code`。`ToolInfo`、`ToolStats` 各一条/工具；`ActivityLog.tool`、`ProjectToolData.tool_name` 都引用它。
+- **项目（Project）**：由 `ProjectToolData.project_path` 标识。一个项目下有多条 `ProjectDataItem`，且按工具分组，即同一项目可以同时出现在多个工具下。
+- **活动日志（ActivityLog）**：归属一个工具，可选地关联一个 `project_path` 和 `file_path`。
+- **对话（Conversation）与消息（ConversationMessage）**：Cursor 的一个对话由 `conversation_id` 标识，包含多条消息（bubble），每条有 `msg_type`（1=用户，2=AI）。
+- **文件（FileInfo）**：目录浏览的结果，与项目数据无关联。
+
+## 接口契约
+
+### 前端调用的命令
+
+所有命令返回 `Result<T, String>`，错误字符串是中文文案，前端直接显示或打印。
+
+| 命令 | 参数（前端写法） | 返回 | 调用方 |
+|---|---|---|---|
+| `get_tools_status` | 无 | `ToolInfo[]` | Dashboard、Tools |
+| `get_stats` | 无 | `ToolStats[]` | Dashboard |
+| `scan_project_data` | 无 | `ProjectToolData[]` | Tools |
+| `get_activity_logs` | `{ toolName, limit }`，`toolName` 为工具显示名 | `ActivityLog[]` | Tools（`limit: 200`） |
+| `get_cursor_conversation_detail` | `{ conversationId }` | `ConversationMessage[]` | Tools |
+| `read_file_content` | `{ path }` | `string`（上限 10MB） | Tools |
+| `save_file_content` | `{ path, content }` | `void` | Tools |
+| `list_dir_contents` | `{ path }` | `FileInfo[]` | Tools |
+| `open_path` | `{ path }` | `void` | Tools |
+
+参数对象用 camelCase，Tauri 自动对应 Rust 的 snake_case 参数名（如 `conversationId` → `conversation_id`）。这是现有调用的写法，`frontend.md` 也有要求。
+
+### 已注册但前端未调用的命令
+
+`scan_cursor`、`scan_codebuddy`、`scan_claude`、`get_cursor_conversation_files`。返回 `AITimelineItem[]` 或 `ActivityLog[]`，`AITimelineItem` 在 `types.ts` 中没有对应类型。
+
+### 数据格式（前后端共享）
+
+- 结构体派生 `Serialize, Deserialize`，字段名为 snake_case，与 `types.ts` 同名字段逐一对应（已逐个核对：`ToolInfo`、`ToolStats`、`FileInfo`、`ProjectDataItem`、`ProjectToolData`、`ConversationMessage`、`ActivityLog` 字段一致）。
+- 字符串枚举只写在注释里，没有类型约束：`ProjectDataItem.item_type`（`config` / `plan` / `rules` / `memory` / `session` / `claude_md` / `other`）、`ActivityLog.log_type`（`ai_code` / `commit` / `conversation` / `memory` / `automation` / `claude_md` / `plan`）、`ConversationMessage.msg_type`（1 / 2）。
+- **工具显示名是隐式主键**：后端的 `match`、`tool_name` 字段、前端的 `toolMeta` 键、`Dashboard` 的过滤条件（`s.tool_name === 'Cursor'`）都使用 `Cursor`、`CodeBuddy`、`Claude Code` 这三个字符串。改名需要同时改动后端多处和前端多处，没有常量统一。
+
+### 外部依赖（不能随意改动）
+
+- 本机 AI 工具的数据路径和表结构：`~/.cursor/ai-tracking/ai-code-tracking.db`（表 `ai_code_hashes`、`scored_commits`）、`~/Library/Application Support/CodeBuddy CN/automations/automations.db`（表 `automations`、`automation_runs`）、Cursor 的 `state.vscdb`。这些由外部工具决定，版本变化可能导致查询失败。`main.rs:947` 的错误文案已经承认“Cursor 版本更新后路径发生变化”。
+- 系统命令 `open`（`main.rs:455`），只在 macOS 有效。
+
+## 工程约定
+
+- 目录：`src/`（前端）、`src-tauri/`（后端）、`.viberigor/`（工程体系）。
+- 构建与检查命令：见 [overview.md](../context/overview.md) 的运行与构建一节，全部未运行过。
+- 代码风格：前端沿用现有写法（函数组件、Tailwind 工具类、相对路径导入）；后端中文错误文案，`Result<T, String>`。
+- 没有 Lint、格式化配置和 CI。
+- 提交信息格式：`<类型>: <中文描述>`。
+
+## 测试策略
+
+| 层 | 覆盖 | 运行方式 | 状态 |
+|---|---|---|---|
+| Rust 单元测试 | 15 个 `#[test]`（`main.rs:1333`）。多数断言结构体字段或 `Vec` 操作（如 `test_truncate_logs` 测试的是本地 `Vec::truncate`，不是命令）；`test_get_tools_status_cursor_not_installed`、`test_cursor_conversation_detail_error_messages` 涉及真实命令，但未逐个核对其断言内容 | `cargo test --manifest-path src-tauri/Cargo.toml` | 未运行 |
+| 前端 | 无 | — | — |
+| 集成 / 端到端 | 无 | 人工：`npm run tauri dev` 后操作页面 | 未做 |
+| 解析逻辑（SQLite 查询、日志拼装、项目扫描） | 基本无覆盖 | — | — |
+
+阶段 3 的测试基线会评估哪些关键模块需要补特征测试。
+
+## 兼容约束与已确认的决策
+
+- **只读访问外部数据库**：所有 SQLite 访问都用 `SQLITE_OPEN_READ_ONLY`，这是现有代码的行为，不得改成写入。
+- **工具显示名不得随意改动**：它是跨前后端的隐式主键（见接口契约）。
+- **命令名与参数名**：前端直接调用，改名或改参数必须同时改 `Dashboard.tsx` / `Tools.tsx` 和 `main.rs`。
+- **文件命令的路径范围**：`read_file_content`、`save_file_content`、`list_dir_contents`、`open_path` 没有路径限制，已在 `project.md` 记录。扩大能力前必须先在设计中写明范围。
+- **已确认的决策 ADR**：本阶段没有找到可从代码或文档确认的重要决策，因此没有写 ADR。`architecture/decisions/` 目录暂不创建。
+
+## 待确认（需要用户回答）
+
+1. `scan_codebuddy` 与 `get_stats` / `get_activity_logs` 对 CodeBuddy 记忆目录的拼写不一致（`memory` vs `memery`），哪个是真实路径？
+2. `ToolStats` 的 `session_count` / `action_count` 对不同工具含义不一致（见 domain-model.md），是否要统一？
+3. `Dashboard.tsx` 中的“活动趋势”是模拟数据（`Math.random()`），是临时占位还是应当接真实数据？
+4. `zustand`、`@tanstack/react-router` 是否保留？
+5. 声明 `react` / `react-dom` 的方式（见 overview 未验证事项 1）。

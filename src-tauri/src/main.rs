@@ -1625,6 +1625,175 @@ mod tests {
     }
 }
 
+// 特征测试：固定现有行为，用临时目录作为输入，不读取用户的真实数据目录。
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("codetrail-feature-{}-{}", name, gen_id()));
+        std::fs::create_dir_all(&dir).expect("创建测试目录失败");
+        dir
+    }
+
+    fn write(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("创建测试子目录失败");
+        }
+        std::fs::write(path, content).expect("写入测试文件失败");
+    }
+
+    fn item_by_name<'a>(data: &'a ProjectToolData, name: &str) -> &'a ProjectDataItem {
+        data.data_items
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap_or_else(|| panic!("缺少条目 {}，实际有 {:?}", name, data.data_items.iter().map(|i| &i.name).collect::<Vec<_>>()))
+    }
+
+    fn item_by_prefix<'a>(data: &'a ProjectToolData, prefix: &str) -> &'a ProjectDataItem {
+        data.data_items
+            .iter()
+            .find(|i| i.name.starts_with(prefix))
+            .unwrap_or_else(|| panic!("缺少前缀为 {} 的条目，实际有 {:?}", prefix, data.data_items.iter().map(|i| &i.name).collect::<Vec<_>>()))
+    }
+
+    fn block<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Runtime::new().expect("创建运行时失败").block_on(f)
+    }
+
+    #[test]
+    fn scan_project_returns_none_without_tool_markers() {
+        let dir = fixture_dir("empty");
+        assert!(scan_project_for_tool(&dir, "Cursor").is_none());
+        assert!(scan_project_for_tool(&dir, "CodeBuddy").is_none());
+        assert!(scan_project_for_tool(&dir, "Claude Code").is_none());
+        assert!(scan_project_for_tool(&dir, "Unknown Tool").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_cursor_project_classifies_rules_and_plans() {
+        let dir = fixture_dir("cursor");
+        write(&dir.join(".cursorrules"), "line1\nline2\nline3\nline4");
+        write(&dir.join(".cursor/rules/a.mdc"), "rule a");
+        write(&dir.join(".cursor/rules/b.mdc"), "rule b");
+        write(&dir.join(".cursor/plans/p1.md"), "# Plan\nstep one");
+
+        let data = scan_project_for_tool(&dir, "Cursor").expect("应识别为 Cursor 项目");
+        assert_eq!(data.tool_name, "Cursor");
+        assert_eq!(data.project_name, dir.file_name().unwrap().to_string_lossy().to_string());
+
+        let rules = item_by_name(&data, ".cursorrules");
+        assert_eq!(rules.item_type, "rules");
+        assert_eq!(rules.preview.as_deref(), Some("line1\nline2\nline3"), "预览只取前 3 行");
+
+        let rules_dir = item_by_prefix(&data, "rules/");
+        assert_eq!(rules_dir.name, "rules/ (2 文件)");
+        assert_eq!(rules_dir.item_type, "rules");
+        assert!(rules_dir.preview.is_none());
+
+        assert_eq!(item_by_prefix(&data, "plans/").item_type, "plan");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_codebuddy_project_classifies_config_memory_and_plan() {
+        let dir = fixture_dir("codebuddy");
+        write(&dir.join(".codebuddy/settings.local.json"), "{}");
+        write(&dir.join(".codebuddy/memory/m1.md"), "memo");
+        write(&dir.join(".codebuddy/plan.md"), "p1\np2\np3");
+
+        let data = scan_project_for_tool(&dir, "CodeBuddy").expect("应识别为 CodeBuddy 项目");
+        assert_eq!(data.tool_name, "CodeBuddy");
+        assert_eq!(item_by_name(&data, "settings.local.json").item_type, "config");
+        assert_eq!(item_by_name(&data, "settings.local.json").preview.as_deref(), Some("{}"));
+        assert_eq!(item_by_prefix(&data, "memory/").item_type, "memory");
+        let plan = item_by_name(&data, "plan.md");
+        assert_eq!(plan.item_type, "plan");
+        assert_eq!(plan.preview.as_deref(), Some("p1\np2"), "预览只取前 2 行");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_claude_project_classifies_claude_md_config_and_session() {
+        let dir = fixture_dir("claude");
+        write(&dir.join("CLAUDE.md"), "# Project\nuse rust\nmore\nlast");
+        write(&dir.join(".claude/settings.local.json"), "{}");
+        write(&dir.join(".claude/sessions/s1.md"), "hello\nworld");
+
+        let data = scan_project_for_tool(&dir, "Claude Code").expect("应识别为 Claude Code 项目");
+        assert_eq!(data.tool_name, "Claude Code");
+
+        let claude_md = item_by_name(&data, "CLAUDE.md");
+        assert_eq!(claude_md.item_type, "claude_md");
+        assert_eq!(claude_md.preview.as_deref(), Some("# Project\nuse rust\nmore"), "预览只取前 3 行");
+
+        assert_eq!(item_by_name(&data, "settings.local.json").item_type, "config");
+        assert_eq!(item_by_prefix(&data, "sessions/").item_type, "session");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_then_read_file_content_roundtrips_utf8() {
+        let dir = fixture_dir("roundtrip");
+        let file = dir.join("note.md");
+        let path = file.display().to_string();
+        let content = "中文内容\nline two\n".to_string();
+
+        block(save_file_content(path.clone(), content.clone())).expect("保存应成功");
+        let read = block(read_file_content(path)).expect("读取应成功");
+        assert_eq!(read, content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_content_rejects_files_over_10mb() {
+        let dir = fixture_dir("too-big");
+        let file = dir.join("big.bin");
+        std::fs::write(&file, vec![b'a'; 10 * 1024 * 1024 + 1]).expect("写入大文件失败");
+
+        let err = block(read_file_content(file.display().to_string())).expect_err("超过 10MB 应被拒绝");
+        assert!(err.contains("文件过大"), "错误信息: {}", err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_content_reports_missing_file() {
+        let dir = fixture_dir("missing");
+        let err = block(read_file_content(dir.join("nope.txt").display().to_string()))
+            .expect_err("不存在的文件应返回错误");
+        assert!(err.starts_with("无法读取文件元数据"), "错误信息: {}", err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_dir_contents_lists_files_and_directories() {
+        let dir = fixture_dir("list");
+        write(&dir.join("a.txt"), "12345");
+        std::fs::create_dir_all(dir.join("sub")).expect("创建子目录失败");
+
+        let mut files = block(list_dir_contents(dir.display().to_string())).expect("列目录应成功");
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "a.txt");
+        assert!(!files[0].is_dir);
+        assert_eq!(files[0].size, 5);
+        assert_eq!(files[1].name, "sub");
+        assert!(files[1].is_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_dir_contents_returns_empty_for_missing_path() {
+        // 现状特征：目录不存在时返回空列表，而不是错误（read_dir 的错误被忽略）。
+        let dir = fixture_dir("list-missing");
+        let files = block(list_dir_contents(dir.join("nope").display().to_string())).expect("现状返回 Ok");
+        assert!(files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
