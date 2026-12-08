@@ -7,11 +7,16 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 2（前置阶段：代码库扫描 → 架构还原 → 测试基线），进行中
 - 分支：main
-- 当前阶段与步骤：前置阶段 2 架构还原的产物已写入，待用户确认阶段小结；阶段 2 产物尚未提交
+- 当前阶段与步骤：前置阶段 3 测试基线：前端构建通过；Rust 检查与测试未运行（本机无 Rust 工具链）。基线产物已写，门禁未完全达成，等待用户决定
 - 当前需求及其目录：无
-- 本任务起点提交与最近一次提交：无任务；接入提交 67b1707；阶段 1 已确认并提交为 7f818f7
-- 阻塞与所需输入：用户确认阶段 2 小结；待回答的问题见 `architecture.md` 与 `domain-model.md` 的“待确认”一节（含 memery/memory 拼写、三工具统计口径、模拟的活动趋势数据、zustand/TanStack 去留）
-- 下一动作：用户确认后提交阶段 2 产物，然后进入前置阶段 3 测试基线
+- 本任务起点提交与最近一次提交：无任务；接入 67b1707；阶段 1 `7f818f7`；阶段 2 `3e823df`
+- 阻塞与所需输入：(a) 安装 Visual Studio Build Tools（C++ 桌面开发组件）以提供 `link.exe`，之后才能跑 `cargo check` 和 `cargo test`，等用户同意；(b) 是否引入前端测试框架（会新增依赖）；(c) `architecture.md`、`domain-model.md` 的“待确认”问题；(d) `npm audit` 报告的 8 个漏洞是否单独处理
+- 决定（2026-12-06）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
+- 阻塞与所需输入：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）
+- 下一动作：输出阶段 3 小结，等待用户确认
+- 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
+- 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
+- 验证边界：本机只能用读代码和 `npm run build` 验证；Rust 相关改动在外部设备验证前不算通过
 - 最后更新时间：2026-12-05
 
 ## 执行段 2
@@ -39,6 +44,23 @@
 - `2026-12-05` `S2-3`：用户确认阶段 1；只提交了 `overview.md` 和本执行记录，提交号 `7f818f7`，工作区干净。
 - `2026-12-05` `S2-4`：读取 `main.rs` 统计逻辑与前端调用参数，核对 Dashboard 的活动趋势数据来源。发现 `Dashboard.tsx:35–54` 的活动趋势用 `Math.random()` 生成，是模拟数据，已记入架构的待确认问题。
 - 阶段 2 中未写 ADR：没有能从代码或文档确认理由的重要决策。
+- `2026-12-05` `S2-6`：用户确认阶段 2 并提交，提交号 `3e823df docs: 添加前置阶段 2 架构还原与领域术语`。
+
+### 前置阶段 3（测试基线）
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S3-1 | 环境核对 | node、npm、cargo 版本 | 主执行者 | 已完成 | Node v24.21.0、npm 12.2.3；cargo/rustc 未安装 | 等用户决定是否安装 Rust |
+| S3-2 | 依赖安装与前端构建 | `npm install`、`npm run build` | 主执行者 | 已完成 | install exit 0，未改 lock；build exit 0，`vite build` 4.89 秒，chunk 超过 500 kB 警告 | 无 |
+| S3-3 | Rust 检查与测试 | `cargo check`、`cargo test` | 主执行者 | 已完成（2026-12-08，本机） | `cargo check` exit 0（2 条未使用依赖警告）；`cargo test` exit 0，15 passed | 无 | 用户同意后通过 winget 安装 Rustup（cargo 1.100.1）；`cargo check` exit 101：`link.exe` 未找到。VS Build Tools 安装两次失败，安装器日志 `dd_vs_BuildTools_decompression_log.txt` 记录 `0x80070642`，“User may have declined UAC prompt” | 需要用户在管理员 PowerShell 中自行安装，然后告知我 |
+| S3-4 | 关键模块特征测试 | 先在现有代码上确认通过，再作为基线 | 主执行者 | 未做（阻塞） | 前端无测试框架，后端无法运行，不能确认通过，未新增测试 | 等用户决定 |
+| S3-5 | 写基线并自检门禁 | `baseline.md` 按模板填写；每个失败可判断是新增还是历史遗留 | 主执行者 | 已完成（门禁未达成） | `context/baseline.md` 已写；前端构建的基线已记录；后端基线缺失 | 等阻塞项解决 |
+
+### 事件历史（阶段 3）
+
+- `2026-12-05` `S3-2`：`npm install` 成功，`npm audit` 报告 8 个漏洞，未处理。`esbuild` 的 postinstall 脚本被阻止，构建仍通过。
+- `2026-12-05` `S3-2`：`npm run build` 通过，`tsc -b` 与 `vite build` 都没有报错。
+- `2026-12-05` `S3-1`：`cargo` 不在 Git Bash 和 PowerShell 的 PATH 中，`~/.cargo/bin` 不存在。安装 Rust 工具链是系统级改动，等用户同意。
 - 未运行 `npm install`，因为依赖安装与构建属于前置阶段 3，本阶段不做。
 
 ### 阶段 1 小结（待用户确认）
