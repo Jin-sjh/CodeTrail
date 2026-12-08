@@ -19,32 +19,64 @@
 
 ## 规格一致性
 
-本变更 `skip_specs: true`，没有规格变更。
+本变更 `skip_specs: true`，没有规格变更，规格一致性检查不适用。`tasks.md` 的 7 个任务全部为 `[x]`，每个在上表都有对应的通过记录（手工核对）。
 
 ## 回归验证
 
-失败项逐个对照测试基线，标明是新增还是历史遗留。
+失败项逐个对照测试基线，标明是新增还是历史遗留。本节的运行在审查修复和 Vitest 5 升级之后，提交前的 HEAD 为 e1e2304 加上本次修复的改动。
 
 | 类别 | 命令 | 结果 | 新增失败 | 历史遗留 |
 |---|---|---|---|---|
+| 静态检查 | `npm run lint`；`tsc -b`（含在 `npm run build`） | lint exit 0（0 errors，1 warning）；类型检查通过 | 无 | 1 条 `exhaustive-deps` 警告（`Tools.tsx:280`），原先就存在 |
+| 单元 | `npm test`（Vitest 5.1.2）；`cargo test --manifest-path src-tauri/Cargo.toml` | 前端 2 个文件 11 passed；Rust 24 passed | 无 | 无 |
+| 集成 | 无 | 不适用：项目没有集成测试 | — | — |
+| 兼容性回归 | `npm run build`；`cargo check`；`npm run dev` 启动并请求 `http://127.0.0.1:1420/`（任务 1.1 时，vite 6.4.6） | build exit 0；`cargo check` exit 0；dev 返回 200 | 无 | chunk 超过 500 kB 的警告（基线已记） |
+| 端到端 | 无 | 不适用：未运行 `npm run tauri dev`，本变更不改运行时代码，只删除 5 行死代码 | — | — |
+| 性能与安全 | `npm audit` | 0 个漏洞（Vitest 3 时曾有 3 条，已升级修复，见审查表） | 无 | 无 |
+
+测试有效性（变异检查，见审查表）：把条件改反后测试都会失败，再恢复。
 
 ## 审查
 
+范围 `cf321c0..e1e2304`，只读审查；检查前工作区干净，HEAD 为 e1e2304。按五个维度逐项过了一遍。
+
 | 意见 | 来源 | 处理 |
 |---|---|---|
+| **Critical**：Vitest 3.2.7 带入 3 条漏洞（`tinypool` 原型污染可致 RCE、`@vitest/mocker` 路径穿越，2 条 critical），`npm audit` 不再为 0，违背验收条件 5 | 阶段 5 运行 `npm audit` | 已修复：升到 Vitest 5.1.2（核实 peer 为 `vite ^6.4 \|\| ^7 \|\| ^8`，与 Vite 6.4.6 兼容）；lint、11 个测试、build 通过，`npm audit` 为 0；`design.md` 决策 1 与 `baseline.md` 已更正 |
+| 必改：CI 工作流没有 `permissions`，默认令牌可能带写权限，本流水线只需要读 | 审查（安全） | 已修复：`ci.yml` 顶层加 `permissions: contents: read` |
+| 必改：`tsconfig.tsbuildinfo` 是被跟踪的构建缓存，我在 2.1 和 2.3 的提交里用 `git add -A` 带进了无关改动 | 审查（范围） | 已修复：恢复为起点版本。后续每次 `npm run build` 都会重新改写它，作为范围外问题记录：该文件应当被 `.gitignore` 忽略并从版本控制中移除（规则要求先不动） |
+| Nit：测试名“同时向后端请求”并不检查是否并发 | 审查（测试） | 已修复：改为“向后端请求工具状态和统计两个命令” |
+| Nit：`tseslint.config` 已被 typescript-eslint 标记为过时，推荐用 ESLint 的 `defineConfig` | 审查（可读性） | 已修复：改用 `eslint/config` 的 `defineConfig`，lint 结果不变 |
+| FYI：`vitest.config.ts` 没有复制 `vite.config.ts` 的 `@` 路径别名 | 审查（架构） | 不处理：`src/` 都用相对路径导入。以后有代码用 `@` 别名时需补上 |
+| FYI：`ResizeObserver` 桩是全局空实现，图表不会真正渲染，图表本身没有被测试 | 审查（测试） | 不处理：设计已写明，只断言页面文字 |
+| 变异检查：App 里把 `activeTab === 'tools'` 改成 `!==` | 阶段 5 实验 | 4 个 App 测试失败，其余通过；已恢复 |
+| 变异检查：仪表盘“已发现工具”的过滤条件取反 | 阶段 5 实验 | “已发现工具显示为…”失败，其余通过；已恢复 |
+| 变异检查：把空状态文案改成“演示数据” | 阶段 5 实验 | “活动趋势显示空状态…”失败，其余通过；已恢复 |
+| 变异检查：会话总数求和改成 `sum + 0` | 任务 2.2 | 对应测试失败；已恢复 |
+| 无其他发现：未引入密钥，测试只用桩数据，不读真实用户数据；`src/` 里除测试外只删除 5 行死代码，无逻辑改动 | 审查（正确性、安全） | — |
 
 ## QA
 
-待填。
+本变更不改运行时代码，没有做真实浏览器或 Tauri 窗口验证。代替的做法：`npm run build` 通过、`npm run dev` 启动并返回 HTTP 200（任务 1.1），以及 11 个 DOM 层测试。
 
 ## 验收条件
 
 | 验收条件 | 证据 | 结论 |
 |---|---|---|
+| 1. `npm test` 通过，含仪表盘和侧边栏切换测试；仪表盘测试证明趋势空状态、总数等于桩数据之和 | `npm test`：2 个文件 11 passed；“统计卡片的总数等于各工具之和”“活动趋势显示空状态…” | 通过 |
+| 2. 把会话总数计算改错，测试失败 | 任务 2.2 的变异记录：`expected '0' to be '7'` | 通过 |
+| 3. `npm run lint` 退出码 0 | 0 errors，1 warning | 通过 |
+| 4. `ci.yml` 本地 YAML 校验通过，列出三平台与六条命令；GitHub 上的结果待推送确认 | PyYAML 加载通过，矩阵与六条命令齐全；`permissions: contents: read` | 部分通过：GitHub 实际运行**未验证** |
+| 5. `npm audit` 每条漏洞有结论 | 当前 `found 0 vulnerabilities`；过程见任务 1.1 与审查表 | 通过 |
+| 6. `npm run build`、`cargo check`、`cargo test`（24 passed）仍通过 | 本节回归验证 | 通过 |
+| 7. 规则、流程、基线已更新，`manifest.mjs verify` 全部 ok | 任务 5.1；`verify`：All managed files match the manifest | 通过 |
 
 ## 未覆盖的范围
 
-待填。
+- CI 在 GitHub（Windows、macOS、Ubuntu）上的实际运行，需要你同意推送后确认；其中 Ubuntu 系统包清单来自第三方指南，action 主版本未能核实最新值。
+- macOS、Linux 本机的 `cargo check`、`cargo test`、前端测试：只在 Windows 本机验证。
+- `Tools.tsx`（1181 行）没有测试；图表内容没有被断言。
+- 未运行 `npm run tauri dev` 的桌面应用实测。
 
 ## 交付
 

@@ -33,7 +33,7 @@
 
 ## Decisions
 
-1. **测试框架用 Vitest 3**（不选 Vitest 5）。理由：Vitest 与现有 Vite 同一套配置和转换，不需要额外打包；Vitest 3 官方支持 Vite 6，而最新的 Vitest 5 要求更新的 Node 范围（`^22.12 || ^24 || >=26`），对 Vite 6 的兼容需要另行核实，没有必要为它冒险。备选：Jest（需要额外的 TS/ESM 转换配置，与 Vite 重复）。实施时用官方文档核对 Vitest 3 的配置写法。
+1. **测试框架用 Vitest 5**（实施时由 Vitest 3 改为 5）。理由：Vitest 与现有 Vite 同一套配置和转换，不需要额外打包。原方案选 Vitest 3，是担心 Vitest 5 与 Vite 6 不兼容；阶段 5 复查发现 Vitest 3 的 `tinypool`、`@vitest/mocker` 有 3 条漏洞（含 2 条 critical，只有 Vitest 5 能修复），同时核实 Vitest 5.1.2 的 peer 范围为 `vite ^6.4 || ^7 || ^8`，与现有 Vite 6.4.6 兼容，所以改用 5。备选：Jest（需要额外的 TS/ESM 转换配置，与 Vite 重复）。
 2. **配置写在独立的 `vitest.config.ts`，环境用 jsdom，`globals: false`**（测试里显式 `import { describe, it, expect }`）。理由：不污染 `vite.config.ts` 的构建配置，也不需要给 `tsconfig` 增加全局类型；`jest-dom` 的匹配器通过 `src/test/setup.ts` 里 `import '@testing-library/jest-dom/vitest'` 引入。`tsconfig.json` 的 `include` 仍是 `src`，测试文件会被 `tsc -b` 检查，因此测试代码也要满足 strict。备选：happy-dom（更快但对 Recharts 的 SVG 与尺寸计算兼容性更差，选 jsdom 以降低误报）。
 3. **对 `../utils/tauri` 整个模块打桩**（`vi.mock`），不模拟 Tauri 内部 IPC。理由：规则已规定页面只通过这个模块调用后端，打桩点唯一，也最贴近契约。桩返回值按 `ToolInfo[]`、`ToolStats[]` 类型书写。
 4. **Recharts 的 `ResponsiveContainer` 在 jsdom 下没有尺寸**，图表不会渲染。仪表盘测试只断言卡片、总数、趋势空状态文字、工具列表这些 DOM 文本，不断言图表内部。如果 Recharts 在 jsdom 中抛错，就在 setup 里给 `ResizeObserver` 提供最小桩，不修改业务代码。
@@ -68,7 +68,7 @@
 - [首个 Lint 运行报出大量历史问题] → 先看数量；能安全修的修，其余降级为 warn 并记入范围外问题，不借机重构。
 - [Ubuntu 上缺系统库导致 `cargo check` 失败] → 依 Tauri 官方前置依赖列表安装；首次在 GitHub 的运行结果由你推送后确认。
 - [npm 12 阻止 postinstall，CI 中 esbuild 行为不同] → 见决策 8，失败再处理。
-- [Vitest 3 以后会过时] → 版本放在 `devDependencies` 里，升级是独立的后续任务，不在本次范围。
+- [测试工具链的依赖出现新漏洞] → 开发依赖随 `npm audit` 复查；阶段 5 已因此把 Vitest 3 升到 5。
 - [本机无法运行 GitHub Actions] → 本地做 YAML 语法校验并逐条在本机运行同样的命令，Windows 以外平台的真实结果标为“未验证”。
 
 ## Open Questions

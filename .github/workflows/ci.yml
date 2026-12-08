@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# 只需要读取代码，不给默认的写权限
+permissions:
+  contents: read
+
 jobs:
   check:
     name: ${{ matrix.os }}

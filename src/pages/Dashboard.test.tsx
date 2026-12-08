@@ -71,7 +71,7 @@ describe('Dashboard', () => {
     expect(screen.getByText('/home/u/.claude')).toBeInTheDocument()
   })
 
-  it('同时向后端请求工具状态和统计', async () => {
+  it('向后端请求工具状态和统计两个命令', async () => {
     stubBackend(tools, stats)
     render(<Dashboard />)
     await screen.findByText('仪表盘')

@@ -14,7 +14,7 @@
 | Rust 检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | 通过（exit 0），用时 3 分 52 秒 | 有 2 条 manifest 警告：`chrono`、`home` 为未使用的依赖（`Cargo.toml:22`、`:24`）。它们不影响编译，清理需要单独的任务。之前的失败原因是本机缺 MSVC 链接器，现已解决 |
 | Rust 单元测试 | `cargo test --manifest-path src-tauri/Cargo.toml` | 通过（exit 0）：24 passed，0 failed，0 ignored | 原有 15 个 `#[test]`（`main.rs:1333` 起）加上 2026-12-08 新增的 9 个特征测试（`feature_tests` 模块）。另有 lib 目标的 0 个测试 |
 | Lint | `npm run lint`（ESLint 10） | 通过（exit 0）：0 errors，1 warning | 2026-12-08 引入（R7）。警告：`Tools.tsx:280` 的 `useEffect` 缺少依赖 `handleSaveFile`（`react-hooks/exhaustive-deps`），属于历史遗留，未处理 |
-| 前端单元测试 | `npm test`（Vitest 3） | 通过：2 个文件，11 passed | 2026-12-08 引入（R7）：`Dashboard.test.tsx` 7 个、`App.test.tsx` 4 个。只用桩数据；`Tools.tsx` 无测试 |
+| 前端单元测试 | `npm test`（Vitest 5） | 通过：2 个文件，11 passed | 2026-12-08 引入（R7）：`Dashboard.test.tsx` 7 个、`App.test.tsx` 4 个。只用桩数据；`Tools.tsx` 无测试 |
 | 集成测试 | 无 | 不适用 | — |
 | 端到端测试 | 无 | 不适用 | 人工验证需要 `npm run tauri dev`，本次未做 |
 | CI | `.github/workflows/ci.yml` | 未在 GitHub 上运行（待推送） | Windows、macOS、Ubuntu 三平台，各跑 `npm ci`、lint、test、build、`cargo check`、`cargo test`。本机（Windows）按同样顺序跑过，全部通过。action 主版本与 Ubuntu 系统包清单未对照官方源核实 |
@@ -22,7 +22,7 @@
 
 ### 依赖安全（静态检查，未修复）
 
-最初记录 8 个漏洞；2026-12-08 删除未使用依赖后为 7 个。同日 R7 任务 1.1 运行 `npm audit fix`（不加 `--force`），`vite` 升到 6.4.6、`postcss` 到 8.5.34、`source-map-js` 到 1.3.0，复查为 `found 0 vulnerabilities`。
+最初记录 8 个漏洞；2026-12-08 删除未使用依赖后为 7 个。同日 R7 任务 1.1 运行 `npm audit fix`（不加 `--force`），`vite` 升到 6.4.6、`postcss` 到 8.5.34、`source-map-js` 到 1.3.0，复查为 `found 0 vulnerabilities`。之后引入 Vitest 3 时 `npm audit` 又报出 3 条（`tinypool`、`@vitest/mocker`，其中 2 条 critical，仅修复版为 Vitest 5），阶段 5 审查中升级到 Vitest 5.1.2（支持 Vite ^6.4），复查为 0 个漏洞。
 
 另外，`esbuild@0.25.12` 的 postinstall 脚本被 npm 阻止（"install-scripts blocked"）。构建仍然通过，但说明依赖安装时有脚本被跳过，后续如果 esbuild 行为异常需要检查这一点。
 
