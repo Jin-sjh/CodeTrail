@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/sidebar.tsx","./src/pages/dashboard.tsx","./src/pages/tools.tsx","./src/test/setup.ts","./src/test/smoke.test.ts","./src/utils/tauri.ts"],"version":"5.9.3"}
+{"root":["./src/app.test.tsx","./src/app.tsx","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/sidebar.tsx","./src/pages/dashboard.test.tsx","./src/pages/dashboard.tsx","./src/pages/tools.tsx","./src/test/setup.ts","./src/utils/tauri.ts"],"version":"5.9.3"}

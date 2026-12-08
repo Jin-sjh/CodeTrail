@@ -21,7 +21,7 @@
   - Steps: 先写会失败的测试再确认失败原因是断言而不是加载错误；对 `../utils/tauri` 的 `invoke` 打桩，按 `get_tools_status`、`get_stats` 返回 `ToolInfo[]`、`ToolStats[]`；用例：加载中显示“加载中”；返回数据后“会话总数”“操作记录”“记忆条目”等于各工具之和；“已发现工具”显示 `已发现数 / 总数`；趋势卡片显示“暂无按日期统计的活动数据”且页面不含“演示数据”；没有工具时不报错
   - Verify: `npm test -- src/pages/Dashboard.test.tsx` 全部通过；故意把 `Dashboard.tsx` 里会话总数的求和改成 `0`，对应测试失败，再恢复，并把这次失败与恢复后的通过记入 `verification.md`
   - Depends on: 2.1
-- [ ] 2.3 应用壳测试
+- [x] 2.3 应用壳测试
   - Files: `src/App.test.tsx`
   - Steps: 对 `./utils/tauri` 打桩，并把 `./pages/Tools` 整体桩成占位组件；用例：默认显示仪表盘；点击侧边栏“工具管理”显示工具页占位；点击“设置”显示“开发中”占位；再点“仪表盘”回到仪表盘
   - Verify: `npm test -- src/App.test.tsx` 全部通过；`npm test` 全部通过
