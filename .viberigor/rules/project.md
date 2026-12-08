@@ -104,12 +104,12 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 | `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
 | `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（24 个测试） | 只能手工运行；2026-12-08 在本机通过（24 passed） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |
-| 前端行为 | `npm test`（Vitest，11 个测试） | 已写入 CI；目前只覆盖仪表盘与应用壳，`Tools.tsx` 尚无测试，改它时随改动补测试 |
+| 前端行为 | `npm test`（Vitest，14 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳和 `Tools.tsx` 的文件保存（Ctrl+S 与保存按钮）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
 
 - 说“做完”前报实际跑过的命令和结果；没跑或跑不了要说明原因。
 - 新增或升级依赖后立即运行 `npm audit`，把结果记进验证记录；不能只凭版本号或 peer 范围判断安全（R7 中 Vitest 3 就带来了 2 个 critical 漏洞）。
 - 提交时用具体路径 `git add <文件>`，不用 `git add -A`：`tsconfig.tsbuildinfo` 是被跟踪的构建缓存，每次构建都会改动，容易被误带进提交（见 `.viberigor/issues.md` 的 I-002）。
-- ESLint 的 `react-hooks/exhaustive-deps` 警告先判断是否掩盖了真实缺陷再决定保留；`Tools.tsx` 的快捷键保存警告背后很可能是 I-001。
+- ESLint 的 `react-hooks/exhaustive-deps` 警告先判断是否掩盖了真实缺陷再决定保留；`Tools.tsx` 的快捷键保存警告背后就是真实缺陷 I-001（已修复）。
 - 当前 CI 只在推送到 `main` 和 `pull_request` 时触发；要看 CI 结果就开 PR，仅推送功能分支不会运行。
 - 前端测试只对 `src/utils/tauri.ts` 打桩、只用桩数据，约定见 [前端目录规则](scopes/frontend.md)。
 

@@ -13,8 +13,8 @@
 | 类型检查 | `tsc -b`（包含在构建中） | 通过（随构建一起执行，无报错） | 没有单独运行 `tsc --noEmit`，结论以构建输出为准 |
 | Rust 检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | 通过（exit 0），用时 3 分 52 秒 | 有 2 条 manifest 警告：`chrono`、`home` 为未使用的依赖（`Cargo.toml:22`、`:24`）。它们不影响编译，清理需要单独的任务。之前的失败原因是本机缺 MSVC 链接器，现已解决 |
 | Rust 单元测试 | `cargo test --manifest-path src-tauri/Cargo.toml` | 通过（exit 0）：24 passed，0 failed，0 ignored | 原有 15 个 `#[test]`（`main.rs:1333` 起）加上 2026-12-08 新增的 9 个特征测试（`feature_tests` 模块）。另有 lib 目标的 0 个测试 |
-| Lint | `npm run lint`（ESLint 10） | 通过（exit 0）：0 errors，1 warning | 2026-12-08 引入（R7）。警告：`Tools.tsx:280` 的 `useEffect` 缺少依赖 `handleSaveFile`（`react-hooks/exhaustive-deps`），属于历史遗留，未处理 |
-| 前端单元测试 | `npm test`（Vitest 5） | 通过：2 个文件，11 passed | 2026-12-08 引入（R7）：`Dashboard.test.tsx` 7 个、`App.test.tsx` 4 个。只用桩数据；`Tools.tsx` 无测试 |
+| Lint | `npm run lint`（ESLint 10） | 通过（exit 0）：0 errors，0 warnings | 2026-12-08 引入（R7）。原有的 1 条警告（`Tools.tsx` 快捷键 `useEffect` 缺少依赖 `handleSaveFile`）背后是缺陷 I-001，已在同日修复，警告随之消失 |
+| 前端单元测试 | `npm test`（Vitest 5） | 通过：3 个文件，14 passed | 2026-12-08 引入（R7）：`Dashboard.test.tsx` 7 个、`App.test.tsx` 4 个；I-001 修复时新增 `Tools.test.tsx` 3 个（文件保存）。只用桩数据 |
 | 集成测试 | 无 | 不适用 | — |
 | 端到端测试 | 无 | 不适用 | 人工验证需要 `npm run tauri dev`，本次未做 |
 | CI | `.github/workflows/ci.yml` | 通过：PR #1 上三平台全部 success（提交 783f278，运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48016694269） | Windows、macOS、Ubuntu 三平台，各跑 `npm ci`、lint、test、build、`cargo check`、`cargo test`。本机（Windows）按同样顺序跑过，全部通过。action 主版本与 Ubuntu 系统包清单未对照官方源核实 |
@@ -39,7 +39,7 @@
 ## 覆盖缺口
 
 1. **Rust 后端**：`main.rs` 的 13 个命令中，SQLite 查询（`get_stats`、`get_activity_logs`、`get_cursor_conversation_detail`）、项目扫描（`scan_project_data`）、文件读写（`read_file_content`、`save_file_content`、`list_dir_contents`）几乎没有被测试覆盖。现有的 15 个 `#[test]` 多数只检查结构体字段或本地 `Vec` 操作。
-2. **前端**：只有仪表盘和应用壳有测试（R7 引入，11 个）；`Tools.tsx`（1181 行）的文件查看、编辑和对话详情流程没有测试。仪表盘的模拟趋势已在 R1 删除。
+2. **前端**：仪表盘、应用壳和 `Tools.tsx` 的文件保存有测试（14 个）；`Tools.tsx`（1200 行左右）的目录浏览、日志、对话详情流程仍没有测试。仪表盘的模拟趋势已在 R1 删除。
 3. **前后端契约**：`src/types.ts` 与 Rust 结构体的字段一致性是人工核对的（见 `architecture.md`），没有自动检查。
 4. **工具显示名**：`Cursor`、`CodeBuddy`、`Claude Code` 这三个字符串在前后端多处硬编码，没有测试保证它们一致。
 5. **路径拼写**：`memery` 与 `memory` 的不一致（见 `overview.md` 未验证事项 5）没有测试覆盖。

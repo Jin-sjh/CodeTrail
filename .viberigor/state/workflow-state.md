@@ -5,7 +5,7 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 4 R7 已归档）
+- 活跃执行段：无（执行段 5 I-001 已修复）
 - 分支：main
 - 当前阶段与步骤：R7 已归档（PR #1 已开，CI 三平台通过，等待合并）；下一个任务回到阶段 1。R1、R6 已完成；待做：R2（需确认 CodeBuddy 真实目录）、R3、R4、R5、R5b、R8；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
 - 当前需求及其目录：无；R7 已归档到 `.viberigor/changes/archive/2026-12-08-add-frontend-tests-and-ci/`
@@ -108,6 +108,24 @@
 | S4-5 | 5 回归与审查 | 规格一致性（skip_specs，不适用）、六类验证、审查 | vr-code-review-and-quality、vr-issue-capture | 已完成 | 提交 d93027b、97243e7；审查发现 Vitest 3 的漏洞（已升到 5）、CI 权限、tsbuildinfo 等并修复；记下 I-001 至 I-003 | 无 |
 | S4-6 | 6 交付 | 变更说明、推送、PR、范围外问题 | vr-git-workflow-and-versioning | 已完成 | 分支 `chore/frontend-tests-and-ci`，PR #1（用户开）；CI 三平台通过（提交 783f278）；范围外问题 I-001 至 I-003 暂缓 | 无 |
 | S4-7 | 7 沉淀与归档 | `knowledge.md`、归档 | vr-spec-archive | 已完成 | 归档到 `archive/2026-12-08-add-frontend-tests-and-ci/`；`knowledge.md` 的“预防”5 条待用户审核后写入项目规则 | 无 |
+
+## 执行段 5
+
+- 类型：任务（Bug：I-001 工具页 Ctrl/Cmd+S 保存过期内容），等级 L1
+- 开始时间：2026-12-08；起点提交 f21861d
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S5-1 | 复现与根因 | 用测试复现：先输入 a 再输入 bc，Ctrl+S | 主执行者（调试） | 已完成 | `Tools.test.tsx` 修复前失败：`expected ['origa'] to deeply equal ['origabc']`，按钮保存与无改动两个用例通过；根因：快捷键 `useEffect` 依赖不含 `handleSaveFile`（读取 `fileContent`），监听器保留旧闭包 | 无 |
+| S5-2 | 最小修复 | 把快捷键 effect 移到 `handleSaveFile` 之后，`handleSaveFile` 用 `useCallback`（依赖 `currentFilePath`、`fileContent`）并列入 effect 依赖 | 主执行者 | 已完成 | `Tools.tsx` 仅移动与包装，无逻辑变化；3 个新测试通过；全量 14 passed；lint 0 errors 0 warnings；build 通过 | 无 |
+| S5-3 | 记录与提交 | `issues.md` 状态改为已修复，规则与基线更新，哈希重新登记 | 主执行者 | 已完成 | `manifest verify` 全部 ok | 无 |
+
+### 事件历史
+
+- `2026-12-08` `S5-1`：第一次运行测试，“编辑”按钮的查询 `/编辑/` 同时匹配“在编辑器中打开”，报多个匹配；改为精确名称 `'编辑'`。
+- `2026-12-08` `S5-2`：只把依赖加到 effect 里会因为 `handleSaveFile` 在其后声明而在渲染时报错（暂时性死区），且 Lint 提示函数每次渲染都变；所以移动 effect 并用 `useCallback`。
 
 ## 安装结果
 

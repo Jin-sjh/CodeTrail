@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   FolderOpen,
   Database,
@@ -261,24 +261,6 @@ export default function Tools() {
 
   useEffect(() => { load() }, [])
 
-  // 键盘快捷键
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Cmd+S 或 Ctrl+S 保存
-      if ((e.metaKey || e.ctrlKey) && e.key === 's') {
-        e.preventDefault()
-        if (isEditing && hasUnsavedChanges && currentFilePath) {
-          handleSaveFile()
-        } else if (!isEditing) {
-          // 如果不在编辑模式，显示提示
-          alert('请先点击"编辑"按钮进入编辑模式')
-        }
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isEditing, hasUnsavedChanges, currentFilePath])
-
   const handleOpenPath = async (path: string) => {
     try { await invoke('open_path', { path }) } catch (e) { console.error(e) }
   }
@@ -322,7 +304,7 @@ export default function Tools() {
     }
   }
 
-  const handleSaveFile = async () => {
+  const handleSaveFile = useCallback(async () => {
     if (!currentFilePath || fileContent === null) return
     setSaving(true)
     try {
@@ -335,7 +317,26 @@ export default function Tools() {
       alert(`保存失败：${msg}`)
     }
     setSaving(false)
-  }
+  }, [currentFilePath, fileContent])
+
+  // 键盘快捷键。必须放在 handleSaveFile 之后并把它列入依赖：
+  // handleSaveFile 每次渲染都会读取最新的 fileContent，监听器不重新注册就会保存过期内容
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Cmd+S 或 Ctrl+S 保存
+      if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+        e.preventDefault()
+        if (isEditing && hasUnsavedChanges && currentFilePath) {
+          handleSaveFile()
+        } else if (!isEditing) {
+          // 如果不在编辑模式，显示提示
+          alert('请先点击"编辑"按钮进入编辑模式')
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isEditing, hasUnsavedChanges, currentFilePath, handleSaveFile])
 
   const handleDiscardEdit = () => {
     if (originalContent !== null) {

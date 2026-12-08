@@ -26,7 +26,7 @@
     ".viberigor/workflow/templates/baseline-template.md": "sha256:21ef43da9e56f870676ac5800ad1dee91ac53472d4f974d425f4b52e39465417",
     ".viberigor/workflow/templates/overview-template.md": "sha256:34e713ae2ae2e557c67f131cac5ab0bf29119a16c4dc3ffe6fea38c62e794185",
     ".viberigor/workflow/templates/pr-template.md": "sha256:1c65887f184ed0b75ffec550f98a5bfd3c0a8b8c6dfcdc5b1985db9760175cae",
-    ".viberigor/rules/project.md": "sha256:5b7dc98c1f040615f5cf79a3a74bc9a1826a712b5d58a2e5574b77ec2091b841",
+    ".viberigor/rules/project.md": "sha256:cac279f5961b67807b80c5a8abe36bc7018d522211af9f8e3cf034ef67ccac15",
     ".viberigor/rules/scopes/frontend.md": "sha256:79efe682f28636f4cfa5e97a6d2793cb12ce739d31cfcda5982beff5b0de5428",
     ".viberigor/rules/scopes/tauri-backend.md": "sha256:d35c8954d2db840c3c340596990ebbb8c192a15fc545874dc06d07593937c9a5",
     ".claude/rules/frontend.md": "sha256:bb31578be9fb577c5be5b83712235d41afc08548e0561eddefd968bdbfe59659",
