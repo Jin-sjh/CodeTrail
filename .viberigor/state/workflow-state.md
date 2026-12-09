@@ -138,7 +138,8 @@
 | 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
 |---|---|---|---|---|---|---|
 | S6-1 | 1 需求 | `proposal.md` | vr-spec-propose | 已完成 | 用户确认范围、验收和 5 条假设 | 无 |
-| S6-2 | 2 方案 | `design.md`，L3 加工程评审，公共契约逐项确认 | vr-spec-propose | 未开始 | | 起草设计 |
+| S6-2 | 2 方案 | `design.md`，公共契约逐项确认 | vr-spec-propose | 已完成 | 用户确认 4 项契约与取舍（读文件返回结构、遮蔽标记、不新增依赖、应用内弹层） | 无 |
+| S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 未开始 | | 起草规格与任务 |
 
 ## 安装结果
 
