@@ -38,7 +38,7 @@
   - Verify: `cargo test` 24 个原有测试全部通过（迁移后的两处断言内容不变）
   - Depends on: 1.2
 
-- [ ] 3.2 命令接入范围检查、遮蔽与登记
+- [x] 3.2 命令接入范围检查、遮蔽与登记
   - Files: `src-tauri/src/main.rs`
   - Steps: 先写测试；`FileContent { content, masked_count }`；`read_file_content(path, reveal)` 校验范围后读取，`reveal` 缺省 false 时遮蔽，10 MB 判断在遮蔽之前；`save_file_content` 校验范围并拒绝含 `MASK` 的内容；`list_dir_contents`、`open_path` 校验范围，`open_path` 把规范化路径传给 `open`；`scan_project_data` 返回前登记 `project_path`；`.manage(AccessScope::default())`；固定根按设计决策 2 拼出
   - Verify: `cargo test` 全部通过且新增用例覆盖：四个命令的范围外错误、读取遮蔽与 `reveal`、保存拒绝标记、范围内合法读写、登记后项目目录可访问；`cargo check` 无警告
@@ -69,4 +69,4 @@
 
 ## 集成检查
 
-- [ ] 用 fixture 临时目录跑一遍“读遮蔽内容 → 显示密钥 → 编辑 → 保存”的后端流程，确认保存后的文件里没有遮蔽标记且原密钥未丢失（后端测试）
+- [x] 用 fixture 临时目录跑一遍“读遮蔽内容 → 显示密钥 → 编辑 → 保存”的后端流程，确认保存后的文件里没有遮蔽标记且原密钥未丢失（后端测试）

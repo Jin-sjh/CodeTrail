@@ -4,8 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-// 路径范围校验与密钥遮蔽。命令接入前（任务 3.2）暂时允许未使用。
-#[allow(dead_code)]
+// 路径范围校验与密钥遮蔽
 mod security;
 
 // ── 数据结构 ─────────────────────────────────
@@ -17,6 +16,13 @@ pub struct ToolInfo {
     pub data_path: String,
     pub status: String,
     pub item_count: usize,
+}
+
+/// `read_file_content` 的返回：内容与被遮蔽的处数（`reveal` 为 true 时恒为 0）。
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FileContent {
+    pub content: String,
+    pub masked_count: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -468,7 +474,7 @@ fn open_path_core(path: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     security::resolve_in_scope(path, roots)
 }
 
-fn read_file_core(path: &str, roots: &[PathBuf]) -> Result<String, String> {
+fn read_file_core(path: &str, roots: &[PathBuf], reveal: bool) -> Result<FileContent, String> {
     let resolved = security::resolve_in_scope(path, roots)?;
 
     // 文件大小限制：10MB
@@ -482,11 +488,19 @@ fn read_file_core(path: &str, roots: &[PathBuf]) -> Result<String, String> {
         ));
     }
 
-    std::fs::read_to_string(&resolved)
-        .map_err(|e| format!("无法读取文件内容: {}", e))
+    let text = std::fs::read_to_string(&resolved)
+        .map_err(|e| format!("无法读取文件内容: {}", e))?;
+    if reveal {
+        return Ok(FileContent { content: text, masked_count: 0 });
+    }
+    let (content, masked_count) = security::mask_secrets(&text, &resolved);
+    Ok(FileContent { content, masked_count })
 }
 
 fn save_file_core(path: &str, content: &str, roots: &[PathBuf]) -> Result<(), String> {
+    if content.contains(security::MASK) {
+        return Err("内容包含已遮蔽的占位符，无法保存。请先显示密钥再编辑。".to_string());
+    }
     let resolved = security::resolve_in_scope(path, roots)?;
     std::fs::write(&resolved, content)
         .map_err(|e| format!("无法保存文件: {}", e))
@@ -516,9 +530,14 @@ fn list_dir_core(path: &str, roots: &[PathBuf]) -> Result<Vec<FileInfo>, String>
     Ok(files)
 }
 
+/// 固定根目录加上本次运行中已登记的项目目录。
+fn current_roots(scope: &security::AccessScope) -> Vec<PathBuf> {
+    scope.roots_with(&fixed_roots())
+}
+
 #[tauri::command]
-async fn open_path(path: String) -> Result<(), String> {
-    let resolved = open_path_core(&path, &fixed_roots())?;
+async fn open_path(path: String, scope: tauri::State<'_, security::AccessScope>) -> Result<(), String> {
+    let resolved = open_path_core(&path, &current_roots(&scope))?;
     std::process::Command::new("open")
         .arg(&resolved)
         .spawn()
@@ -527,18 +546,29 @@ async fn open_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn read_file_content(path: String) -> Result<String, String> {
-    read_file_core(&path, &fixed_roots())
+async fn read_file_content(
+    path: String,
+    reveal: Option<bool>,
+    scope: tauri::State<'_, security::AccessScope>,
+) -> Result<FileContent, String> {
+    read_file_core(&path, &current_roots(&scope), reveal.unwrap_or(false))
 }
 
 #[tauri::command]
-async fn save_file_content(path: String, content: String) -> Result<(), String> {
-    save_file_core(&path, &content, &fixed_roots())
+async fn save_file_content(
+    path: String,
+    content: String,
+    scope: tauri::State<'_, security::AccessScope>,
+) -> Result<(), String> {
+    save_file_core(&path, &content, &current_roots(&scope))
 }
 
 #[tauri::command]
-async fn list_dir_contents(path: String) -> Result<Vec<FileInfo>, String> {
-    list_dir_core(&path, &fixed_roots())
+async fn list_dir_contents(
+    path: String,
+    scope: tauri::State<'_, security::AccessScope>,
+) -> Result<Vec<FileInfo>, String> {
+    list_dir_core(&path, &current_roots(&scope))
 }
 
 // ── 操作日志读取 ─────────────────────────────
@@ -1275,7 +1305,7 @@ fn scan_project_for_tool(project_path: &Path, tool_name: &str) -> Option<Project
 }
 
 #[tauri::command]
-async fn scan_project_data() -> Result<Vec<ProjectToolData>, String> {
+async fn scan_project_data(scope: tauri::State<'_, security::AccessScope>) -> Result<Vec<ProjectToolData>, String> {
     let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
 
     // 搜索工作目录
@@ -1340,7 +1370,16 @@ async fn scan_project_data() -> Result<Vec<ProjectToolData>, String> {
         b_max.cmp(&a_max)
     });
 
+    // 登记扫描到的项目目录，之后才允许在这些目录里读写文件
+    register_projects(&scope, &results);
+
     Ok(results)
+}
+
+fn register_projects(scope: &security::AccessScope, results: &[ProjectToolData]) {
+    for r in results {
+        scope.register(Path::new(&r.project_path));
+    }
 }
 
 // ── 入口 ────────────────────────────────────
@@ -1753,7 +1792,7 @@ mod feature_tests {
         let content = "中文内容\nline two\n".to_string();
 
         save_file_core(&path, &content, &[dir.clone()]).expect("保存应成功");
-        let read = read_file_core(&path, &[dir.clone()]).expect("读取应成功");
+        let read = read_file_core(&path, &[dir.clone()], false).expect("读取应成功").content;
         assert_eq!(read, content);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1764,7 +1803,7 @@ mod feature_tests {
         let file = dir.join("big.bin");
         std::fs::write(&file, vec![b'a'; 10 * 1024 * 1024 + 1]).expect("写入大文件失败");
 
-        let err = read_file_core(&file.display().to_string(), &[dir.clone()]).expect_err("超过 10MB 应被拒绝");
+        let err = read_file_core(&file.display().to_string(), &[dir.clone()], false).expect_err("超过 10MB 应被拒绝");
         assert!(err.contains("文件过大"), "错误信息: {}", err);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1772,7 +1811,7 @@ mod feature_tests {
     #[test]
     fn read_file_content_reports_missing_file() {
         let dir = fixture_dir("missing");
-        let err = read_file_core(&dir.join("nope.txt").display().to_string(), &[dir.clone()])
+        let err = read_file_core(&dir.join("nope.txt").display().to_string(), &[dir.clone()], false)
             .expect_err("不存在的文件应返回错误");
         assert!(err.starts_with("无法读取文件元数据"), "错误信息: {}", err);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1805,9 +1844,162 @@ mod feature_tests {
     }
 }
 
+// R3：四个文件命令的范围检查、遮蔽与项目登记。只用临时目录，不读取用户的真实数据。
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("codetrail-access-{}-{}", name, gen_id()));
+        std::fs::create_dir_all(&dir).expect("创建测试目录失败");
+        dir
+    }
+
+    fn s(p: &Path) -> String {
+        p.display().to_string()
+    }
+
+    const SECRET_JSON: &str = "{
+  \"apiKey\": \"real-secret-value\",
+  \"model\": \"m1\"
+}
+";
+
+    #[test]
+    fn all_four_commands_reject_paths_outside_the_roots() {
+        let root = temp("root");
+        let outside = temp("outside");
+        let target = outside.join("secret.txt");
+        std::fs::write(&target, "x").unwrap();
+        let roots = [root.clone()];
+
+        let msgs = [
+            open_path_core(&s(&target), &roots).unwrap_err(),
+            read_file_core(&s(&target), &roots, false).unwrap_err(),
+            save_file_core(&s(&target), "changed", &roots).unwrap_err(),
+            list_dir_core(&s(&outside), &roots).unwrap_err(),
+        ];
+        for m in msgs {
+            assert!(m.starts_with("路径不在允许范围内"), "实际: {}", m);
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x", "范围外文件不应被改动");
+    }
+
+    #[test]
+    fn dot_dot_traversal_is_rejected_by_every_command() {
+        let base = temp("dotdot");
+        let root = base.join("cursor");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(base.join("ssh")).unwrap();
+        std::fs::write(base.join("ssh").join("id_rsa"), "key").unwrap();
+        let sneaky = format!("{}/../ssh/id_rsa", s(&root));
+        let sneaky_dir = format!("{}/../ssh", s(&root));
+        let roots = [root];
+        assert!(read_file_core(&sneaky, &roots, true).is_err());
+        assert!(save_file_core(&sneaky, "x", &roots).is_err());
+        assert!(open_path_core(&sneaky, &roots).is_err());
+        assert!(list_dir_core(&sneaky_dir, &roots).is_err());
+        assert_eq!(std::fs::read_to_string(base.join("ssh").join("id_rsa")).unwrap(), "key");
+    }
+
+    #[test]
+    fn legitimate_read_write_list_inside_root_still_work() {
+        let root = temp("legit");
+        let file = root.join("notes.md");
+        let roots = [root.clone()];
+        save_file_core(&s(&file), "你好
+", &roots).expect("范围内新文件可写");
+        assert_eq!(read_file_core(&s(&file), &roots, false).unwrap().content, "你好
+");
+        assert_eq!(list_dir_core(&s(&root), &roots).unwrap().len(), 1);
+        assert!(open_path_core(&s(&root), &roots).is_ok());
+    }
+
+    #[test]
+    fn read_masks_by_default_and_reveal_returns_the_original() {
+        let root = temp("mask");
+        let file = root.join("settings.json");
+        std::fs::write(&file, SECRET_JSON).unwrap();
+        let roots = [root];
+
+        let masked = read_file_core(&s(&file), &roots, false).unwrap();
+        assert_eq!(masked.masked_count, 1);
+        assert!(!masked.content.contains("real-secret-value"));
+        assert!(masked.content.contains("\"apiKey\"") && masked.content.contains("\"model\": \"m1\""));
+
+        let raw = read_file_core(&s(&file), &roots, true).unwrap();
+        assert_eq!(raw.masked_count, 0);
+        assert_eq!(raw.content, SECRET_JSON);
+    }
+
+    #[test]
+    fn save_rejects_masked_placeholder_and_leaves_the_file_unchanged() {
+        let root = temp("placeholder");
+        let file = root.join("settings.json");
+        std::fs::write(&file, SECRET_JSON).unwrap();
+        let roots = [root];
+
+        let masked = read_file_core(&s(&file), &roots, false).unwrap().content;
+        let err = save_file_core(&s(&file), &masked, &roots).unwrap_err();
+        assert!(err.starts_with("内容包含已遮蔽的占位符"), "实际: {}", err);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), SECRET_JSON);
+    }
+
+    // 集成检查：读遮蔽内容 → 显示密钥 → 编辑 → 保存，原密钥不丢、文件里没有标记
+    #[test]
+    fn masked_read_reveal_edit_save_flow_keeps_the_secret() {
+        let root = temp("flow");
+        let file = root.join("settings.json");
+        std::fs::write(&file, SECRET_JSON).unwrap();
+        let roots = [root];
+
+        assert_eq!(read_file_core(&s(&file), &roots, false).unwrap().masked_count, 1);
+        let mut raw = read_file_core(&s(&file), &roots, true).unwrap().content;
+        raw = raw.replace("\"m1\"", "\"m2\"");
+        save_file_core(&s(&file), &raw, &roots).expect("显示密钥后的内容可保存");
+
+        let on_disk = std::fs::read_to_string(&file).unwrap();
+        assert!(on_disk.contains("real-secret-value"), "原密钥不应丢失");
+        assert!(on_disk.contains("\"m2\"") && !on_disk.contains(security::MASK));
+    }
+
+    #[test]
+    fn scanned_projects_become_accessible_only_after_registration() {
+        let fixed = temp("fixed");
+        let project = temp("project");
+        std::fs::write(project.join("CLAUDE.md"), "# c").unwrap();
+        let scope = security::AccessScope::default();
+        let file = s(&project.join("CLAUDE.md"));
+
+        assert!(read_file_core(&file, &scope.roots_with(&[fixed.clone()]), false).is_err());
+        register_projects(
+            &scope,
+            &[ProjectToolData {
+                project_name: "p".to_string(),
+                project_path: s(&project),
+                tool_name: "Claude Code".to_string(),
+                data_items: vec![],
+            }],
+        );
+        let ok = read_file_core(&file, &scope.roots_with(&[fixed]), false).expect("登记后可读");
+        assert_eq!(ok.content, "# c");
+    }
+
+    #[test]
+    fn fixed_roots_cover_the_three_tool_dirs() {
+        let roots = fixed_roots();
+        let home = dirs::home_dir().unwrap();
+        for d in [".cursor", ".codebuddy", ".claude"] {
+            assert!(roots.contains(&home.join(d)), "缺少 {}", d);
+        }
+        assert!(!roots.contains(&home), "不应把整个 HOME 放进允许范围");
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .manage(security::AccessScope::default())
         .invoke_handler(tauri::generate_handler![
             scan_cursor,
             scan_codebuddy,
