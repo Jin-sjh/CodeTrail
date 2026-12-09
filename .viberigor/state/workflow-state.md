@@ -131,7 +131,7 @@
 
 - 类型：任务（R3 文件操作与敏感信息安全），等级 L3
 - 目标与范围：见 `changes/restrict-file-access-and-mask-secrets/proposal.md`
-- 开始时间：2026-12-09；起点提交待阶段 4 第一个任务前记录
+- 开始时间：2026-12-09；任务起点提交 4f8cea7
 
 ### 步骤表
 
@@ -139,7 +139,8 @@
 |---|---|---|---|---|---|---|
 | S6-1 | 1 需求 | `proposal.md` | vr-spec-propose | 已完成 | 用户确认范围、验收和 5 条假设 | 无 |
 | S6-2 | 2 方案 | `design.md`，公共契约逐项确认 | vr-spec-propose | 已完成 | 用户确认 4 项契约与取舍（读文件返回结构、遮蔽标记、不新增依赖、应用内弹层） | 无 |
-| S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 未开始 | | 起草规格与任务 |
+| S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 已完成 | 提交 4f8cea7；用户确认 | 无 |
+| S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 进行中 | 任务起点提交 4f8cea7；`verification.md` 逐任务记录 | CP1：任务 1.1 |
 
 ## 安装结果
 
