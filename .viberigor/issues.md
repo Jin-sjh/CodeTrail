@@ -5,13 +5,13 @@
 
 ## I-001 工具页：Ctrl/Cmd+S 保存可能写入过期内容（键盘快捷键的 useEffect 缺少依赖）
 
-- 状态：待提交
+- 状态：已修复（2026-12-08，任务“修复 I-001”，见提交信息 `fix: 修复工具页 Ctrl+S 保存过期内容`）
 - 严重程度：高
 - 发现于：2026-12-08，add-frontend-tests-and-ci（R7），阶段 5，提交 e1e2304
 - 位置：`src/pages/Tools.tsx:265-280`（快捷键 `useEffect`）、`src/pages/Tools.tsx:325-337`（`handleSaveFile`）；行号按提交 d93027b
 - 现象：ESLint 报 `react-hooks/exhaustive-deps` 警告：`useEffect` 缺少依赖 `handleSaveFile`。该 effect 的依赖只有 `isEditing`、`hasUnsavedChanges`、`currentFilePath`，而 `handleSaveFile` 读取的是 `fileContent`。按代码推断：用户进入编辑后第一次改动让 `hasUnsavedChanges` 变为 true，监听器此时重新注册并捕获当时的 `fileContent`；之后继续输入不改变这三个依赖，监听器不会更新，按 Ctrl/Cmd+S 保存的就可能是第一次改动时的旧内容，之后输入的内容没有被写入。
 - 预期：快捷键保存的内容应与编辑框当前内容一致，与点击“保存”按钮（`onClick={handleSaveFile}`，每次渲染都用最新函数）的行为相同。
-- 复现：未核实。是通过 Lint 警告加阅读 `handleSaveFile` 推断出来的，没有在应用里实际操作过。建议步骤：打开一个文件，点编辑，输入几个字符后再输入更多字符，按 Ctrl+S，再重新读取文件看内容。
+- 复现：已用测试复现（修复时补充）：打开文件进入编辑，先输入 `a` 再输入 `bc`，按 Ctrl+S，保存的内容是 `origa` 而不是 `origabc`。原推断步骤：打开一个文件，点编辑，输入几个字符后再输入更多字符，按 Ctrl+S，再重新读取文件看内容。
 - 影响：使用快捷键保存文件的用户，可能静默丢失最后一部分编辑，而且 `save_file_content` 会把旧内容写入磁盘。
 - 范围外的原因：R7 只引入测试与 Lint，不修改业务逻辑；警告已按设计保留为 warn。
 

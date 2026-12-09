@@ -2,7 +2,7 @@
 
 ## 项目命令与文档位置
 
-CodeTrail 是 Tauri 2 桌面应用：前端 React 18 + TypeScript + Vite，后端 Rust（`src-tauri/`）。后端有 24 个 Rust 单元测试；前端有 Vitest 测试和 ESLint；CI 在 `.github/workflows/ci.yml`（Windows、macOS、Ubuntu，尚未在 GitHub 上实际运行过）。
+CodeTrail 是 Tauri 2 桌面应用：前端 React 18 + TypeScript + Vite，后端 Rust（`src-tauri/`）。后端有 24 个 Rust 单元测试；前端有 Vitest 测试和 ESLint；CI 在 `.github/workflows/ci.yml`（Windows、macOS、Ubuntu，2026-12-08 在 PR #1 上三平台全部通过）。
 
 | 用途 | 命令或位置 |
 |---|---|
