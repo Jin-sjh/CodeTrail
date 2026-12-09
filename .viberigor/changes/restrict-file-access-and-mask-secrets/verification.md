@@ -10,6 +10,8 @@
 |---|---|---|---|
 | 1.1 | `cargo test --manifest-path src-tauri/Cargo.toml security::`；变更测试有效性：把范围判断 `starts_with` 改成恒真后重跑，再恢复 | 14 passed（含 `..` 穿越、同名前缀 `cursor-evil`、范围外、新文件、不存在目录、根目录不存在、越界目录链接、`~` 展开等）；改坏后 5 个失败（范围外、`..`、同名前缀、不存在的 `..`、根目录不存在），恢复后全部通过 | 测试与实现同时写出，没有先看到“空实现下失败”，以改坏复核代替。**本机（Windows 无符号链接权限）有 3 个文件符号链接用例走“跳过”**（越界文件链接、断开的链接、范围内别名），已加目录联接（junction）退路，使“越界目录链接被拒绝”在本机真实运行；3 个跳过的用例留待 CI 验证（GitHub runner 通常可建链接）。测试发现一处与设计假设不同：Windows 的 `canonicalize` 会按字面折叠不存在路径里的 `..`，结果被判为范围外而拒绝（Unix 上则因“未存在部分含 `..`”拒绝），两种都是拒绝，只是错误文案不同，测试接受两种文案 |
 | 1.2 | `cargo test`（全量）；`cargo check` | 42 passed（原 24 + 路径 14 + 登记 4）；`cargo check` 0 个警告 | 登记后项目目录在范围内、未登记不在、重复登记不增长、无法解析的路径被忽略、登记一个项目不放开它的兄弟目录。`security` 模块暂用 `#[allow(dead_code)]`，任务 3.2 接入命令后移除 |
+| 2.1 | `cargo test security::mask`（键名规则相关）；变更测试有效性：把“单独的 key 不算敏感”改成恒真后重跑，再恢复 | JSON、压缩 JSON、TOML、`.env`、YAML 被遮蔽且键名保留；`tokenCount`、`max_tokens`、`keybindings`、`monkey`、`secretary` 不被遮蔽；布尔、null、空串、`${VAR}` 不遮蔽；源码里的 `apiKey = process.env.X` 不遮蔽；改坏后 2 个用例失败，恢复后通过 | **与规格的一处偏离**：单独的键名 `key`（如快捷键配置 `"key": "ctrl+s"`）不算敏感，`api_key`、`secretKey` 才算；已同步修改 `secret-masking` 规格。测试与实现同时写出，以改坏复核代替“先失败” |
+| 2.2 | `cargo test security::mask`（形态与私钥块）；全量 `cargo test`；`cargo check`；变更测试有效性：把形态判断改成恒假后重跑，再恢复 | 8 种已知令牌、Bearer、JWT、PEM 私钥块（含未闭合）被遮蔽；短字符串与普通文本、`ask-me-…` 不误伤；CRLF 行尾保留；遮蔽结果不含原密钥；已遮蔽内容再遮蔽为 0 处；全量 60 passed（原 24 + 路径与登记 18 + 遮蔽 18），`cargo check` 0 警告；改坏后 3 个用例失败，恢复后通过 | `mask_secrets` 无密钥时原样返回、处数 0 |
 
 ## 规格一致性
 

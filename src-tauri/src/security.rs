@@ -83,6 +83,296 @@ pub fn resolve_in_scope(path: &str, roots: &[PathBuf]) -> Result<PathBuf, String
     }
 }
 
+// ── 密钥遮蔽 ─────────────────────────────────
+
+/// 遮蔽后的统一标记。不包含原值的任何字符；写入命令据此拒绝保存被遮蔽的内容。
+pub const MASK: &str = "•••[已遮蔽]•••";
+
+/// 配置类文件：只对它们启用按键名识别，避免把源码里的 `const apiKey = ...` 遮蔽掉。
+pub fn is_config_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name.starts_with(".env") {
+        return true;
+    }
+    matches!(
+        path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref(),
+        Some("json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" | "properties" | "env")
+    )
+}
+
+/// 把键名按非字母数字与驼峰边界切成小写片段：`OPENAI_API_KEY`、`accessToken`、`APIKey`。
+fn key_segments(key: &str) -> Vec<String> {
+    let mut segs: Vec<String> = Vec::new();
+    for part in key.split(|c: char| !c.is_alphanumeric()) {
+        if part.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = part.chars().collect();
+        let mut cur = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let boundary = i > 0
+                && c.is_uppercase()
+                && (chars[i - 1].is_lowercase()
+                    || chars[i - 1].is_ascii_digit()
+                    || (chars[i - 1].is_uppercase() && chars.get(i + 1).map_or(false, |n| n.is_lowercase())));
+            if boundary && !cur.is_empty() {
+                segs.push(std::mem::take(&mut cur).to_lowercase());
+            }
+            cur.push(c);
+        }
+        if !cur.is_empty() {
+            segs.push(cur.to_lowercase());
+        }
+    }
+    segs
+}
+
+/// 键名是否敏感：只看最后一个片段，所以 `tokenCount`、`max_tokens`、`keybindings` 不会误伤。
+/// 单独的 `key`（如快捷键配置里的 `"key": "ctrl+s"`）不算，`api_key`、`secretKey` 算。
+fn is_sensitive_key(key: &str) -> bool {
+    let segs = key_segments(key);
+    match segs.last().map(|s| s.as_str()) {
+        Some("key") => segs.len() >= 2,
+        Some(
+            "token" | "secret" | "password" | "passwd" | "passphrase" | "credential" | "credentials"
+            | "authorization" | "apikey",
+        ) => true,
+        _ => false,
+    }
+}
+
+/// 取分隔符（`:` 或 `=`）左侧的键名。
+fn key_before(chars: &[char], sep: usize) -> Option<String> {
+    let mut j = sep;
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    if j > 0 && (chars[j - 1] == '"' || chars[j - 1] == '\'') {
+        j -= 1;
+    }
+    let end = j;
+    while j > 0 && (chars[j - 1].is_alphanumeric() || matches!(chars[j - 1], '_' | '-' | '.')) {
+        j -= 1;
+    }
+    if j == end {
+        None
+    } else {
+        Some(chars[j..end].iter().collect())
+    }
+}
+
+/// 值的范围（字符下标，左闭右开）以及是否带引号。
+fn value_range(chars: &[char], start: usize) -> Option<(usize, usize, bool)> {
+    let mut k = start;
+    while k < chars.len() && chars[k].is_whitespace() {
+        k += 1;
+    }
+    if k >= chars.len() {
+        return None;
+    }
+    if chars[k] == '"' || chars[k] == '\'' {
+        let q = chars[k];
+        let mut m = k + 1;
+        while m < chars.len() {
+            if chars[m] == '\\' {
+                m += 2;
+                continue;
+            }
+            if chars[m] == q {
+                return Some((k + 1, m, true));
+            }
+            m += 1;
+        }
+        return Some((k + 1, chars.len(), true)); // 引号没有闭合：取到行尾
+    }
+    let mut m = k;
+    while m < chars.len() {
+        let c = chars[m];
+        if matches!(c, ',' | '}' | ']') || (c == '#' && m > k && chars[m - 1].is_whitespace()) {
+            break;
+        }
+        m += 1;
+    }
+    while m > k && chars[m - 1].is_whitespace() {
+        m -= 1;
+    }
+    if m == k {
+        None
+    } else {
+        Some((k, m, false))
+    }
+}
+
+fn should_mask_value(value: &str, quoted: bool) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.contains(MASK) || v.starts_with("${") {
+        return false;
+    }
+    if matches!(v.to_lowercase().as_str(), "true" | "false" | "null" | "none" | "~") {
+        return false;
+    }
+    if !quoted && (v.starts_with('{') || v.starts_with('[')) {
+        return false; // 嵌套结构的开头，不是值
+    }
+    true
+}
+
+/// 键名规则：一行里可能有多个键值对（压缩过的 JSON），逐个处理。
+fn mask_by_key(line: &str) -> (String, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut count = 0;
+    let mut copied = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == ':' || chars[i] == '=' {
+            if let Some(key) = key_before(&chars, i) {
+                if is_sensitive_key(&key) {
+                    if let Some((vs, ve, quoted)) = value_range(&chars, i + 1) {
+                        let value: String = chars[vs..ve].iter().collect();
+                        if should_mask_value(&value, quoted) {
+                            out.extend(chars[copied..vs].iter());
+                            out.push_str(MASK);
+                            copied = ve;
+                            count += 1;
+                            i = ve;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.extend(chars[copied..].iter());
+    (out, count)
+}
+
+fn is_word_delim(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>' | '=' | ':')
+}
+
+fn all_chars(s: &str, ok: impl Fn(char) -> bool) -> bool {
+    s.chars().all(ok)
+}
+
+/// 值的形态：已知前缀的令牌、云厂商密钥标识、JWT。
+fn is_secret_shape(w: &str) -> bool {
+    let len = w.chars().count();
+    let token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if w.starts_with("sk-") {
+        return len >= 20 && all_chars(w, token_char);
+    }
+    if w.starts_with("github_pat_") {
+        return len >= 30 && all_chars(w, token_char);
+    }
+    for p in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+        if w.starts_with(p) {
+            return len >= 20 && all_chars(w, token_char);
+        }
+    }
+    for p in ["xoxb-", "xoxp-", "xoxa-", "xoxs-"] {
+        if w.starts_with(p) {
+            return len >= 15 && all_chars(w, token_char);
+        }
+    }
+    if w.starts_with("AKIA") {
+        return len == 20 && all_chars(w, |c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    }
+    if w.starts_with("AIza") {
+        return len == 39 && all_chars(w, token_char);
+    }
+    if w.starts_with("eyJ") {
+        let parts: Vec<&str> = w.split('.').collect();
+        return len >= 20 && parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && all_chars(p, token_char));
+    }
+    false
+}
+
+fn is_bearer_token(w: &str) -> bool {
+    w.chars().count() >= 16
+        && all_chars(w, |c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '/' | '-'))
+}
+
+/// 形态规则：对所有文件启用。
+fn mask_by_shape(line: &str) -> (String, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut count = 0;
+    let mut i = 0;
+    let mut prev_bearer = false;
+    while i < chars.len() {
+        if is_word_delim(chars[i]) {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && !is_word_delim(chars[i]) {
+            i += 1;
+        }
+        let word: String = chars[start..i].iter().collect();
+        if is_secret_shape(&word) || (prev_bearer && is_bearer_token(&word)) {
+            out.push_str(MASK);
+            count += 1;
+        } else {
+            out.push_str(&word);
+        }
+        prev_bearer = word.eq_ignore_ascii_case("bearer");
+    }
+    (out, count)
+}
+
+fn split_eol(raw: &str) -> (&str, &str) {
+    if let Some(l) = raw.strip_suffix("\r\n") {
+        (l, "\r\n")
+    } else if let Some(l) = raw.strip_suffix('\n') {
+        (l, "\n")
+    } else {
+        (raw, "")
+    }
+}
+
+/// 遮蔽内容里疑似密钥的值，返回遮蔽后的内容与遮蔽处数。没有密钥时原样返回、处数为 0。
+pub fn mask_secrets(content: &str, path: &Path) -> (String, usize) {
+    let config = is_config_file(path);
+    let mut out = String::with_capacity(content.len());
+    let mut count = 0;
+    let mut in_pem = false;
+    let mut pem_masked = false;
+    for raw in content.split_inclusive('\n') {
+        let (line, eol) = split_eol(raw);
+        if in_pem {
+            if line.contains("-----END") && line.contains("PRIVATE KEY") {
+                in_pem = false;
+                out.push_str(raw);
+            } else if !pem_masked {
+                out.push_str(MASK);
+                out.push_str(eol);
+                count += 1;
+                pem_masked = true;
+            }
+            continue;
+        }
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") && !line.contains("-----END") {
+            in_pem = true;
+            pem_masked = false;
+            out.push_str(raw);
+            continue;
+        }
+        let (l1, c1) = if config { mask_by_key(line) } else { (line.to_string(), 0) };
+        let (l2, c2) = mask_by_shape(&l1);
+        out.push_str(&l2);
+        out.push_str(eol);
+        count += c1 + c2;
+    }
+    (out, count)
+}
+
 /// 本次运行中已登记的动态允许根目录（扫描到的项目目录；R5b 的自定义 agent 根目录也走这里）。
 /// 只在内存里，应用重启后需要重新扫描。
 #[derive(Default)]
@@ -358,5 +648,189 @@ mod tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("/abs/path"), PathBuf::from("/abs/path"));
         assert_eq!(expand_home("~other/x"), PathBuf::from("~other/x"));
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    fn mask(content: &str, file: &str) -> (String, usize) {
+        mask_secrets(content, Path::new(file))
+    }
+
+    // ── 键名规则（任务 2.1）──
+
+    #[test]
+    fn json_secret_values_are_masked_and_keys_kept() {
+        let src = "{\n  \"apiKey\": \"abc123XYZ\",\n  \"model\": \"gpt\"\n}\n";
+        let (out, n) = mask(src, "settings.json");
+        assert_eq!(n, 1);
+        assert!(out.contains(&format!("\"apiKey\": \"{}\"", MASK)), "{}", out);
+        assert!(out.contains("\"model\": \"gpt\""));
+        assert!(!out.contains("abc123XYZ"));
+    }
+
+    #[test]
+    fn minified_json_masks_each_pair() {
+        let (out, n) = mask("{\"token\":\"t-1\",\"name\":\"x\",\"password\":\"p-2\"}", "a.json");
+        assert_eq!(n, 2);
+        assert!(!out.contains("t-1") && !out.contains("p-2"));
+        assert!(out.contains("\"name\":\"x\""));
+    }
+
+    #[test]
+    fn toml_env_and_yaml_are_masked() {
+        let (t, n1) = mask("[auth]\nsecret = \"s3cr3t\"\nregion = \"us\"\n", "c.toml");
+        assert_eq!(n1, 1);
+        assert!(!t.contains("s3cr3t") && t.contains("region = \"us\""));
+
+        let (e, n2) = mask("OPENAI_API_KEY=plainvalue\nDEBUG=1\n", ".env");
+        assert_eq!(n2, 1);
+        assert!(!e.contains("plainvalue") && e.contains("DEBUG=1"));
+        assert!(e.starts_with(&format!("OPENAI_API_KEY={}", MASK)));
+
+        let (y, n3) = mask("db:\n  password: my pass word # note\n  host: h\n", "c.yml");
+        assert_eq!(n3, 1);
+        assert!(!y.contains("my pass word") && y.contains("# note") && y.contains("host: h"));
+    }
+
+    #[test]
+    fn env_style_file_names_count_as_config() {
+        assert!(is_config_file(Path::new("/x/.env")));
+        assert!(is_config_file(Path::new("/x/.env.local")));
+        assert!(is_config_file(Path::new("/x/a.TOML")));
+        assert!(!is_config_file(Path::new("/x/main.rs")));
+        assert!(!is_config_file(Path::new("/x/notes.md")));
+    }
+
+    #[test]
+    fn similar_key_names_are_not_masked() {
+        let src = "{\"tokenCount\": 5, \"max_tokens\": 4096, \"keybindings\": \"x\", \"key\": \"ctrl+s\", \"monkey\": \"b\"}";
+        let (out, n) = mask(src, "a.json");
+        assert_eq!(n, 0, "{}", out);
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn key_segmentation_covers_common_styles() {
+        for k in ["api_key", "OPENAI_API_KEY", "accessToken", "APIKey", "client-secret", "db.password", "apikey", "Authorization"] {
+            assert!(is_sensitive_key(k), "{} 应敏感", k);
+        }
+        for k in ["key", "keys", "tokens", "tokenCount", "passwordFile", "author", "monkey", "secretary"] {
+            assert!(!is_sensitive_key(k), "{} 不应敏感", k);
+        }
+    }
+
+    #[test]
+    fn booleans_null_empty_and_env_refs_are_not_masked() {
+        let src = "{\"token\": null, \"secret\": true, \"password\": \"\", \"apiKey\": \"${API_KEY}\"}";
+        let (out, n) = mask(src, "a.json");
+        assert_eq!(n, 0, "{}", out);
+    }
+
+    #[test]
+    fn numeric_secret_value_is_masked_but_nested_object_is_not() {
+        let (out, n) = mask("{\"pin_secret\": 123456, \"token\": {\"a\": 1}}", "a.json");
+        assert_eq!(n, 1);
+        assert!(!out.contains("123456") && out.contains("{\"a\": 1}"));
+    }
+
+    #[test]
+    fn source_code_is_not_masked_by_key_rule() {
+        let src = "const apiKey = process.env.X;\nlet password = \"hunter2\";\n";
+        let (out, n) = mask(src, "main.ts");
+        assert_eq!(n, 0);
+        assert_eq!(out, src);
+    }
+
+    // ── 形态规则与私钥块（任务 2.2）──
+
+    #[test]
+    fn known_token_shapes_are_masked_in_any_file() {
+        let cases = [
+            "sk-abcdefghijklmnopqrstuvwx",
+            "sk-ant-api03-abcdefghijklmnop",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123",
+            "github_pat_11ABCDEFG0123456789_abcdefghij",
+            "xoxb-1234567890-abcdefgh",
+            "AKIAABCDEFGHIJKLMNOP",
+            "AIzaSyA-abcdefghijklmnopqrstuvwxyz01234",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123_-xyz",
+        ];
+        for tok in cases {
+            let src = format!("note: use {} here\n", tok);
+            let (out, n) = mask(&src, "notes.md");
+            assert_eq!(n, 1, "{} 应被遮蔽: {}", tok, out);
+            assert!(!out.contains(tok) && out.contains(MASK));
+            assert!(out.starts_with("note: use ") && out.ends_with(" here\n"));
+        }
+    }
+
+    #[test]
+    fn bearer_token_is_masked() {
+        let (out, n) = mask("curl -H \"Authorization: Bearer abcdef0123456789xyz\" url\n", "run.sh");
+        assert_eq!(n, 1);
+        assert!(!out.contains("abcdef0123456789xyz") && out.contains("Bearer"));
+        let (short, n2) = mask("Bearer shorttoken\n", "run.sh");
+        assert_eq!(n2, 0);
+        assert_eq!(short, "Bearer shorttoken\n");
+    }
+
+    #[test]
+    fn plain_text_and_short_strings_are_not_masked() {
+        let src = "sk-short\nghp_tiny\nAKIA123\nplain words and 12345 numbers\nhttps://example.com/a:b=c\nask-me-anything-about-things-please\n";
+        let (out, n) = mask(src, "notes.md");
+        assert_eq!(n, 0, "{}", out);
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn private_key_block_is_masked_whole() {
+        let src = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\nDEFghi\n-----END RSA PRIVATE KEY-----\nafter\n";
+        let (out, n) = mask(src, "id_rsa");
+        assert_eq!(n, 1);
+        assert!(!out.contains("MIIEabc") && !out.contains("DEFghi"));
+        assert!(out.contains("-----BEGIN RSA PRIVATE KEY-----") && out.contains("-----END RSA PRIVATE KEY-----"));
+        assert!(out.starts_with("before\n") && out.ends_with("after\n"));
+    }
+
+    #[test]
+    fn unterminated_private_key_block_masks_to_the_end() {
+        let (out, n) = mask("-----BEGIN PRIVATE KEY-----\nAAAA\nBBBB\n", "k.pem");
+        assert_eq!(n, 1);
+        assert!(!out.contains("AAAA") && !out.contains("BBBB"));
+    }
+
+    #[test]
+    fn content_without_secrets_is_returned_unchanged_with_zero() {
+        let src = "line one\r\nline two\r\n\r\nno newline at end";
+        let (out, n) = mask(src, "a.json");
+        assert_eq!(n, 0);
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn crlf_line_endings_are_preserved_when_masking() {
+        let (out, n) = mask("{\r\n  \"token\": \"abc\"\r\n}\r\n", "a.json");
+        assert_eq!(n, 1);
+        assert_eq!(out, format!("{{\r\n  \"token\": \"{}\"\r\n}}\r\n", MASK));
+    }
+
+    #[test]
+    fn masked_output_never_contains_the_original_secret() {
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let src = format!("{{\"token\": \"{0}\", \"note\": \"{0}\"}}", secret);
+        let (out, n) = mask(&src, "a.json");
+        assert!(n >= 1);
+        assert!(!out.contains(secret) && !out.contains("abcdefghij"));
+    }
+
+    #[test]
+    fn already_masked_content_is_stable() {
+        let (once, _) = mask("{\"token\": \"abc\"}", "a.json");
+        let (twice, n) = mask(&once, "a.json");
+        assert_eq!(n, 0);
+        assert_eq!(once, twice);
     }
 }

@@ -17,11 +17,15 @@
 - **THEN** 内容原样返回，遮蔽处数为 0
 
 ### Requirement: 识别规则
-系统 SHALL 对配置类文件（扩展名 json、jsonc、toml、yaml、yml、ini、conf、cfg、properties、env，及以 `.env` 开头的文件名）按键名识别：键名最后一个片段属于 key、token、secret、password、passwd、passphrase、credential、credentials、authorization、apikey 时遮蔽其值；对所有文件按值的形态识别：`sk-`、`ghp_` 等已知前缀令牌、`AKIA` 密钥标识、`Bearer` 令牌、三段式 JWT、私钥块。
+系统 SHALL 对配置类文件（扩展名 json、jsonc、toml、yaml、yml、ini、conf、cfg、properties、env，及以 `.env` 开头的文件名）按键名识别：键名最后一个片段属于 key（键名至少两个片段，如 api_key；单独的 key 不算）、token、secret、password、passwd、passphrase、credential、credentials、authorization、apikey 时遮蔽其值；对所有文件按值的形态识别：`sk-`、`ghp_` 等已知前缀令牌、`AKIA` 密钥标识、`Bearer` 令牌、三段式 JWT、私钥块。
 
 #### Scenario: 不误伤相近键名
 - **WHEN** 配置文件含 `"tokenCount": 5`、`"max_tokens": 4096`、`"keybindings": "x"`
 - **THEN** 这些值不被遮蔽
+
+#### Scenario: 单独的 key 不遮蔽
+- **WHEN** 配置文件含 `"key": "ctrl+s"`
+- **THEN** 不遮蔽
 
 #### Scenario: 布尔与空值
 - **WHEN** 敏感键名的值是 `true`、`null` 或空字符串

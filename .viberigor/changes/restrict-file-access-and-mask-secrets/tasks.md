@@ -18,13 +18,13 @@
 
 ## 2. 密钥遮蔽（CP2）
 
-- [ ] 2.1 配置类文件判定与键名规则
+- [x] 2.1 配置类文件判定与键名规则
   - Files: `src-tauri/src/security.rs`
   - Steps: 先写测试；实现 `is_config_file(path)`、键名切片（非字母数字与驼峰边界）、最后片段是否属于敏感词集合、行内 `键:值`/`键=值`/`"键":"值"` 的值定位与替换，布尔/null/空串不遮蔽
   - Verify: `cargo test security::mask_key` 通过：JSON、TOML、`.env`、YAML 的 fixture 被遮蔽且键名保留；`tokenCount`、`max_tokens`、`keybindings` 不被遮蔽；非配置文件的 `const apiKey = process.env.X` 不被遮蔽
   - Depends on: 1.1
 
-- [ ] 2.2 形态规则与私钥块，合成 `mask_secrets`
+- [x] 2.2 形态规则与私钥块，合成 `mask_secrets`
   - Files: `src-tauri/src/security.rs`
   - Steps: 先写测试；实现已知前缀令牌（`sk-` ≥20、`ghp_` 等、`xox*-`、`AKIA`+16、`AIza`+35）、`Bearer` ≥16、三段式 JWT、PEM 私钥块；合成 `mask_secrets(content, path) -> (String, usize)`；标记常量 `MASK`，不含原值任何字符
   - Verify: `cargo test security::mask` 通过：每种形态一条正例、普通文本与短字符串的反例；遮蔽后的字符串里搜不到原密钥；`mask_secrets` 对无密钥内容返回原文与 0
