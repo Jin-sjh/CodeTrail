@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // 路径范围校验与密钥遮蔽。命令接入前（任务 3.2）暂时允许未使用。
 #[allow(dead_code)]
@@ -447,34 +447,32 @@ async fn get_stats() -> Result<Vec<ToolStats>, String> {
     Ok(stats_map.into_values().collect())
 }
 
-#[tauri::command]
-async fn open_path(path: String) -> Result<(), String> {
-    let expanded = if path.starts_with("~/") {
-        dirs::home_dir()
-            .map(|h| h.join(&path[2..]).display().to_string())
-            .unwrap_or(path)
-    } else {
-        path
-    };
-    std::process::Command::new("open")
-        .arg(&expanded)
-        .spawn()
-        .map_err(|e| format!("无法打开路径: {}", e))?;
-    Ok(())
+// ── 文件访问（范围检查在 security 模块）─────────
+
+/// 固定的允许根目录：三个工具的数据目录与两个工具的应用数据目录。
+fn fixed_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        for d in [".cursor", ".codebuddy", ".claude"] {
+            roots.push(home.join(d));
+        }
+    }
+    if let Some(data) = dirs::data_dir() {
+        roots.push(data.join("Cursor"));
+        roots.push(data.join("CodeBuddy CN"));
+    }
+    roots
 }
 
-#[tauri::command]
-async fn read_file_content(path: String) -> Result<String, String> {
-    let expanded = if path.starts_with("~/") {
-        dirs::home_dir()
-            .map(|h| h.join(&path[2..]).display().to_string())
-            .unwrap_or(path)
-    } else {
-        path
-    };
+fn open_path_core(path: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    security::resolve_in_scope(path, roots)
+}
+
+fn read_file_core(path: &str, roots: &[PathBuf]) -> Result<String, String> {
+    let resolved = security::resolve_in_scope(path, roots)?;
 
     // 文件大小限制：10MB
-    let metadata = std::fs::metadata(&expanded)
+    let metadata = std::fs::metadata(&resolved)
         .map_err(|e| format!("无法读取文件元数据: {}", e))?;
     let file_size = metadata.len();
     if file_size > 10 * 1024 * 1024 {
@@ -484,41 +482,29 @@ async fn read_file_content(path: String) -> Result<String, String> {
         ));
     }
 
-    std::fs::read_to_string(&expanded)
+    std::fs::read_to_string(&resolved)
         .map_err(|e| format!("无法读取文件内容: {}", e))
 }
 
-#[tauri::command]
-async fn save_file_content(path: String, content: String) -> Result<(), String> {
-    let expanded = if path.starts_with("~/") {
-        dirs::home_dir()
-            .map(|h| h.join(&path[2..]).display().to_string())
-            .unwrap_or(path)
-    } else {
-        path
-    };
-    std::fs::write(&expanded, content)
+fn save_file_core(path: &str, content: &str, roots: &[PathBuf]) -> Result<(), String> {
+    let resolved = security::resolve_in_scope(path, roots)?;
+    std::fs::write(&resolved, content)
         .map_err(|e| format!("无法保存文件: {}", e))
 }
 
-#[tauri::command]
-async fn list_dir_contents(path: String) -> Result<Vec<FileInfo>, String> {
-    let expanded = if path.starts_with("~/") {
-        dirs::home_dir()
-            .map(|h| h.join(&path[2..]).display().to_string())
-            .unwrap_or(path)
-    } else {
-        path
-    };
+fn list_dir_core(path: &str, roots: &[PathBuf]) -> Result<Vec<FileInfo>, String> {
+    let resolved = security::resolve_in_scope(path, roots)?;
+    // 返回给前端的路径沿用展开后的写法，不暴露规范化后的真实路径（Windows 上会带 verbatim 前缀）
+    let shown = security::expand_home(path);
     let mut files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&expanded) {
+    if let Ok(entries) = std::fs::read_dir(&resolved) {
         for entry in entries.flatten() {
-            let path = entry.path();
+            let path = shown.join(entry.file_name());
             let metadata = entry.metadata().map_err(|e| format!("读取元数据失败: {}", e)).ok();
             files.push(FileInfo {
                 name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
                 path: path.display().to_string(),
-                is_dir: path.is_dir(),
+                is_dir: entry.path().is_dir(),
                 size: metadata.as_ref().map(|m| m.len()).unwrap_or(0),
                 modified: metadata.as_ref()
                     .and_then(|m| m.modified().ok())
@@ -528,6 +514,31 @@ async fn list_dir_contents(path: String) -> Result<Vec<FileInfo>, String> {
         }
     }
     Ok(files)
+}
+
+#[tauri::command]
+async fn open_path(path: String) -> Result<(), String> {
+    let resolved = open_path_core(&path, &fixed_roots())?;
+    std::process::Command::new("open")
+        .arg(&resolved)
+        .spawn()
+        .map_err(|e| format!("无法打开路径: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn read_file_content(path: String) -> Result<String, String> {
+    read_file_core(&path, &fixed_roots())
+}
+
+#[tauri::command]
+async fn save_file_content(path: String, content: String) -> Result<(), String> {
+    save_file_core(&path, &content, &fixed_roots())
+}
+
+#[tauri::command]
+async fn list_dir_contents(path: String) -> Result<Vec<FileInfo>, String> {
+    list_dir_core(&path, &fixed_roots())
 }
 
 // ── 操作日志读取 ─────────────────────────────
@@ -1662,10 +1673,6 @@ mod feature_tests {
             .unwrap_or_else(|| panic!("缺少前缀为 {} 的条目，实际有 {:?}", prefix, data.data_items.iter().map(|i| &i.name).collect::<Vec<_>>()))
     }
 
-    fn block<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Runtime::new().expect("创建运行时失败").block_on(f)
-    }
-
     #[test]
     fn scan_project_returns_none_without_tool_markers() {
         let dir = fixture_dir("empty");
@@ -1745,8 +1752,8 @@ mod feature_tests {
         let path = file.display().to_string();
         let content = "中文内容\nline two\n".to_string();
 
-        block(save_file_content(path.clone(), content.clone())).expect("保存应成功");
-        let read = block(read_file_content(path)).expect("读取应成功");
+        save_file_core(&path, &content, &[dir.clone()]).expect("保存应成功");
+        let read = read_file_core(&path, &[dir.clone()]).expect("读取应成功");
         assert_eq!(read, content);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1757,7 +1764,7 @@ mod feature_tests {
         let file = dir.join("big.bin");
         std::fs::write(&file, vec![b'a'; 10 * 1024 * 1024 + 1]).expect("写入大文件失败");
 
-        let err = block(read_file_content(file.display().to_string())).expect_err("超过 10MB 应被拒绝");
+        let err = read_file_core(&file.display().to_string(), &[dir.clone()]).expect_err("超过 10MB 应被拒绝");
         assert!(err.contains("文件过大"), "错误信息: {}", err);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1765,7 +1772,7 @@ mod feature_tests {
     #[test]
     fn read_file_content_reports_missing_file() {
         let dir = fixture_dir("missing");
-        let err = block(read_file_content(dir.join("nope.txt").display().to_string()))
+        let err = read_file_core(&dir.join("nope.txt").display().to_string(), &[dir.clone()])
             .expect_err("不存在的文件应返回错误");
         assert!(err.starts_with("无法读取文件元数据"), "错误信息: {}", err);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1777,7 +1784,7 @@ mod feature_tests {
         write(&dir.join("a.txt"), "12345");
         std::fs::create_dir_all(dir.join("sub")).expect("创建子目录失败");
 
-        let mut files = block(list_dir_contents(dir.display().to_string())).expect("列目录应成功");
+        let mut files = list_dir_core(&dir.display().to_string(), &[dir.clone()]).expect("列目录应成功");
         files.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].name, "a.txt");
@@ -1792,7 +1799,7 @@ mod feature_tests {
     fn list_dir_contents_returns_empty_for_missing_path() {
         // 现状特征：目录不存在时返回空列表，而不是错误（read_dir 的错误被忽略）。
         let dir = fixture_dir("list-missing");
-        let files = block(list_dir_contents(dir.join("nope").display().to_string())).expect("现状返回 Ok");
+        let files = list_dir_core(&dir.join("nope").display().to_string(), &[dir.clone()]).expect("现状返回 Ok");
         assert!(files.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

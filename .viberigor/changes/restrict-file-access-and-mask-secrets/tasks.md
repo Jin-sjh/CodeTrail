@@ -32,7 +32,7 @@
 
 ## 3. 命令接入（CP3）
 
-- [ ] 3.1 拆出核心函数并迁移现有测试
+- [x] 3.1 拆出核心函数并迁移现有测试
   - Files: `src-tauri/src/main.rs`
   - Steps: 先把现有两处直接调用命令的测试改为调用即将出现的核心函数（失败）；拆出 `read_file_core(path, roots, reveal)`、`save_file_core(path, content, roots)`、`list_dir_core(path, roots)`，保持原有逻辑（10 MB 限制、空目录返回空列表）；命令函数暂时不变
   - Verify: `cargo test` 24 个原有测试全部通过（迁移后的两处断言内容不变）
