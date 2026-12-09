@@ -4,6 +4,10 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+// 路径范围校验与密钥遮蔽。命令接入前（任务 3.2）暂时允许未使用。
+#[allow(dead_code)]
+mod security;
+
 // ── 数据结构 ─────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize)]

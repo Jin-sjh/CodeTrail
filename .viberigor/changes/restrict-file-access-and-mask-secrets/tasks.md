@@ -4,13 +4,13 @@
 
 ## 1. 路径范围校验（CP1）
 
-- [ ] 1.1 新增 `security.rs` 的路径解析与范围判断
+- [x] 1.1 新增 `security.rs` 的路径解析与范围判断
   - Files: `src-tauri/src/security.rs`（新增）、`src-tauri/src/main.rs`（只加 `mod security;`）
   - Steps: 先写会失败的测试；实现 `expand_home`（`~/`、`~\`）、`resolve`（最深已存在祖先 canonicalize，接回未存在部分，剩余含 `..`/根组件则拒绝）、`resolve_in_scope(path, roots) -> Result<PathBuf, String>`（根目录同样 resolve，用 `Path::starts_with` 按组件比较）；错误文案按设计决策 4
   - Verify: `cargo test --manifest-path src-tauri/Cargo.toml security::` 通过，用例覆盖：范围内文件、范围外、`..` 穿越、同名前缀目录（`cursor-evil`）、范围内新文件、范围内不存在目录、根目录本身不存在、越界符号链接（Windows 无权限创建时跳过并在验证记录写明）；`cargo check` 无新警告
   - Depends on: 无
 
-- [ ] 1.2 登记项目根目录的 `AccessScope`
+- [x] 1.2 登记项目根目录的 `AccessScope`
   - Files: `src-tauri/src/security.rs`
   - Steps: 先写测试；实现 `AccessScope`（`Mutex<Vec<PathBuf>>`）的 `register`（规范化、去重）与 `roots(extra_fixed)`；固定根由命令层传入，本任务只提供合并与登记
   - Verify: `cargo test security::scope` 通过：登记后项目目录在范围内，未登记不在，重复登记不增长
