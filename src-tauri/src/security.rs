@@ -381,14 +381,42 @@ pub struct AccessScope {
 }
 
 impl AccessScope {
-    /// 登记一个根目录。路径无法解析时忽略；已登记的不重复添加。
-    pub fn register(&self, path: &Path) {
-        if let Ok(resolved) = resolve(path) {
-            let mut roots = self.extra.lock().unwrap_or_else(|e| e.into_inner());
-            if !roots.contains(&resolved) {
-                roots.push(resolved);
+    /// 登记一个根目录，返回是否登记成功（已登记过也算成功）。
+    ///
+    /// 拒绝：无法解析的路径、文件系统根目录、HOME 本身及其上级目录。
+    /// 否则一个指向 HOME 的链接就能让整个 HOME（含 `~/.ssh`）进入允许范围。
+    pub fn register(&self, path: &Path) -> bool {
+        let resolved = match resolve(path) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        if resolved.parent().is_none() {
+            return false;
+        }
+        if let Some(home) = dirs::home_dir().and_then(|h| resolve(&h).ok()) {
+            if home.starts_with(&resolved) {
+                return false;
             }
         }
+        let mut roots = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        if !roots.contains(&resolved) {
+            roots.push(resolved);
+        }
+        true
+    }
+
+    /// 只有当路径解析后（跟随链接）仍在某个上级目录之内时才登记。
+    /// 用于项目扫描：扫描目录里的链接若指向别处，不登记它的目标。
+    pub fn register_within(&self, path: &Path, parents: &[PathBuf]) -> bool {
+        let resolved = match resolve(path) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        let inside = parents
+            .iter()
+            .filter_map(|p| resolve(p).ok())
+            .any(|p| resolved != p && resolved.starts_with(&p));
+        inside && self.register(&resolved)
     }
 
     /// 固定根目录加上已登记的根目录。
@@ -623,6 +651,50 @@ mod tests {
             let scope = AccessScope::default();
             scope.register(Path::new("relative/path"));
             assert!(scope.roots_with(&[]).is_empty());
+        }
+
+        #[test]
+        fn registering_home_or_its_ancestors_or_a_root_is_refused() {
+            let scope = AccessScope::default();
+            let home = dirs::home_dir().expect("需要 HOME");
+            assert!(!scope.register(&home), "不应登记整个 HOME");
+            if let Some(parent) = home.parent() {
+                assert!(!scope.register(parent), "不应登记 HOME 的上级目录");
+            }
+            let root: PathBuf = home.ancestors().last().unwrap().to_path_buf();
+            assert!(!scope.register(&root), "不应登记文件系统根目录");
+            assert!(scope.roots_with(&[]).is_empty());
+        }
+
+        #[test]
+        fn link_in_search_dir_pointing_outside_is_not_registered() {
+            // 复现审查发现：扫描目录里的链接 proj -> 含 .cursor 的上级目录，会被当成项目登记
+            let base = temp_dir("scope-link-escape");
+            let fake_home = base.join("home");
+            let downloads = fake_home.join("Downloads");
+            write(&fake_home.join(".cursor").join("x"), "x");
+            write(&fake_home.join(".ssh").join("id_rsa"), "key");
+            std::fs::create_dir_all(&downloads).unwrap();
+            let link = downloads.join("proj");
+            if !try_symlink(&fake_home, &link) {
+                eprintln!("跳过：当前环境不能创建目录链接");
+                return;
+            }
+            let scope = AccessScope::default();
+            assert!(!scope.register_within(&link, &[downloads.clone()]), "链接解析后不在搜索目录内，不应登记");
+            let roots = scope.roots_with(&[]);
+            assert!(resolve_in_scope(fake_home.join(".ssh").join("id_rsa").to_str().unwrap(), &roots).is_err());
+        }
+
+        #[test]
+        fn real_project_inside_search_dir_is_registered() {
+            let base = temp_dir("scope-within");
+            let search = base.join("Projects");
+            let project = search.join("app");
+            write(&project.join("CLAUDE.md"), "x");
+            let scope = AccessScope::default();
+            assert!(scope.register_within(&project, &[search]));
+            assert_eq!(scope.roots_with(&[]).len(), 1);
         }
 
         #[test]

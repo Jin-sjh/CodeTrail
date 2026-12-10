@@ -1304,19 +1304,24 @@ fn scan_project_for_tool(project_path: &Path, tool_name: &str) -> Option<Project
     })
 }
 
-#[tauri::command]
-async fn scan_project_data(scope: tauri::State<'_, security::AccessScope>) -> Result<Vec<ProjectToolData>, String> {
-    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
-
-    // 搜索工作目录
-    let search_dirs = vec![
+/// 项目扫描的搜索目录（HOME 下的常用工作目录）。登记项目时也用它限制范围。
+fn project_search_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![
         home.join("coding"),
         home.join("Desktop"),
         home.join("Documents"),
         home.join("Projects"),
         home.join("WorkBuddy"),
         home.join("Downloads"),
-    ];
+    ]
+}
+
+#[tauri::command]
+async fn scan_project_data(scope: tauri::State<'_, security::AccessScope>) -> Result<Vec<ProjectToolData>, String> {
+    let home = dirs::home_dir().ok_or("无法获取 HOME 目录")?;
+
+    // 搜索工作目录
+    let search_dirs = project_search_dirs(&home);
 
     let tools = vec!["Cursor", "CodeBuddy", "Claude Code"];
     let mut results: Vec<ProjectToolData> = Vec::new();
@@ -1371,14 +1376,15 @@ async fn scan_project_data(scope: tauri::State<'_, security::AccessScope>) -> Re
     });
 
     // 登记扫描到的项目目录，之后才允许在这些目录里读写文件
-    register_projects(&scope, &results);
+    register_projects(&scope, &results, &search_dirs);
 
     Ok(results)
 }
 
-fn register_projects(scope: &security::AccessScope, results: &[ProjectToolData]) {
+fn register_projects(scope: &security::AccessScope, results: &[ProjectToolData], search_dirs: &[PathBuf]) {
     for r in results {
-        scope.register(Path::new(&r.project_path));
+        // 只登记解析后仍在搜索目录内的项目：扫描目录里指向别处（如 HOME）的链接不会扩大允许范围
+        scope.register_within(Path::new(&r.project_path), search_dirs);
     }
 }
 
@@ -1980,6 +1986,7 @@ mod access_tests {
                 tool_name: "Claude Code".to_string(),
                 data_items: vec![],
             }],
+            &[std::env::temp_dir()],
         );
         let ok = read_file_core(&file, &scope.roots_with(&[fixed]), false).expect("登记后可读");
         assert_eq!(ok.content, "# c");
