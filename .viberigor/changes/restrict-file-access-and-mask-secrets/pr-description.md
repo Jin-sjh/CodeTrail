@@ -9,7 +9,7 @@
 
 ## 3. 修改范围
 
-- `src-tauri/src/security.rs`（新增）：路径解析与范围判断（`resolve_in_scope`），项目根目录登记（`AccessScope`），密钥遮蔽（`mask_secrets`），以及对应的 49 个测试。
+- `src-tauri/src/security.rs`（新增）：路径解析与范围判断（`resolve_in_scope`），项目根目录登记（`AccessScope`），密钥遮蔽（`mask_secrets`），以及对应的 44 个测试。
 - `src-tauri/src/main.rs`：四个命令拆为带范围检查的核心函数加薄命令封装。`read_file_content` 新增 `reveal` 参数，返回 `FileContent { content, masked_count }`。`save_file_content` 拒绝含遮蔽标记的内容。`scan_project_data` 登记扫描到的项目。原有 5 个测试迁移为调用核心函数，断言不变；新增 8 个命令层测试。
 - `src/pages/Tools.tsx`、`src/types.ts`：适配新契约，加入遮蔽提示条与“显示密钥”按钮，遮蔽状态下禁用“编辑”，加入保存确认弹层（保存按钮与 Ctrl/Cmd+S 共用）。
 - `src/pages/Tools.test.tsx`：改为 8 个用例，覆盖保存确认、取消、I-001 回归和遮蔽。
