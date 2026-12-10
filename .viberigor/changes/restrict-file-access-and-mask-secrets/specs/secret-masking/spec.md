@@ -17,7 +17,7 @@
 - **THEN** 内容原样返回，遮蔽处数为 0
 
 ### Requirement: 识别规则
-系统 SHALL 对配置类文件（扩展名 json、jsonc、toml、yaml、yml、ini、conf、cfg、properties、env，及以 `.env` 开头的文件名）按键名识别：键名最后一个片段属于 key（键名至少两个片段，如 api_key；单独的 key 不算）、token、secret、password、passwd、passphrase、credential、credentials、authorization、apikey 时遮蔽其值；对所有文件按值的形态识别：`sk-`、`ghp_` 等已知前缀令牌、`AKIA` 密钥标识、`Bearer` 令牌、三段式 JWT、私钥块。
+系统 SHALL 对配置类文件（扩展名 json、jsonc、toml、yaml、yml、ini、conf、cfg、properties、env，及以 `.env` 开头的文件名）按键名识别：键名最后一个片段属于 key（键名至少两个片段，如 api_key；单独的 key 不算）、token、secret、password、passwd、passphrase、credential、credentials、authorization、apikey 时遮蔽其值；对所有文件按值的形态识别：`sk-`、`ghp_` 等已知前缀令牌、`AKIA` 密钥标识、`Bearer` 令牌、三段式 JWT、私钥块（含 PGP 私钥块）、URL 里的密码（`scheme://user:password@host` 只遮蔽 password）；配置类文件中敏感键名后跟 YAML 块标量（`|`、`>`）时，遮蔽其下方缩进更深的值行。出现在其他字符串里的键值对不得破坏该字符串的引号。
 
 #### Scenario: 不误伤相近键名
 - **WHEN** 配置文件含 `"tokenCount": 5`、`"max_tokens": 4096`、`"keybindings": "x"`
@@ -34,6 +34,18 @@
 #### Scenario: 非配置文件只按形态识别
 - **WHEN** 源码文件含 `const apiKey = process.env.X`
 - **THEN** 不遮蔽
+
+#### Scenario: URL 里的密码
+- **WHEN** 任意文件含 `postgres://u:hunter2@h/db`
+- **THEN** 只遮蔽 `hunter2`，协议、用户名和主机保留
+
+#### Scenario: YAML 块标量
+- **WHEN** YAML 文件含 `password: |`，密钥在下面缩进更深的行
+- **THEN** 这些行被遮蔽，键名行与之后同级的键保留
+
+#### Scenario: 字符串里的键值对不破坏引号
+- **WHEN** JSON 值为 `"https://x?token=abc"`
+- **THEN** `abc` 被遮蔽，右引号与后面的内容保留
 
 #### Scenario: 已知形态令牌
 - **WHEN** 任意文件含 `ghp_` 开头的 GitHub 令牌或 PEM 私钥块

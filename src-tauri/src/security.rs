@@ -71,7 +71,14 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
 ///
 /// 范围外返回 `路径不在允许范围内: <原路径>`；无法解析的路径返回 `路径不合法: <原路径>`。
 pub fn resolve_in_scope(path: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
-    let resolved = resolve(&expand_home(path)).map_err(|e| format!("{}: {}", e, path))?;
+    let expanded = expand_home(path);
+    // UNC 与设备路径（`\\server\share`、`\\?\`、`//server`）在解析前就拒绝：
+    // 解析会访问文件系统，在 Windows 上可能先发起 SMB 连接再报错
+    let text = expanded.to_string_lossy();
+    if text.starts_with("\\\\") || text.starts_with("//") {
+        return Err(format!("路径不合法: {}", path));
+    }
+    let resolved = resolve(&expanded).map_err(|e| format!("{}: {}", e, path))?;
     let in_scope = roots
         .iter()
         .filter_map(|r| resolve(r).ok())
@@ -191,7 +198,8 @@ fn value_range(chars: &[char], start: usize) -> Option<(usize, usize, bool)> {
     let mut m = k;
     while m < chars.len() {
         let c = chars[m];
-        if matches!(c, ',' | '}' | ']') || (c == '#' && m > k && chars[m - 1].is_whitespace()) {
+        // 遇到引号也停：键值对可能出现在别的字符串里（如 `"https://x?token=abc"`），不能吃掉右引号
+        if matches!(c, ',' | '}' | ']' | '"' | '\'') || (c == '#' && m > k && chars[m - 1].is_whitespace()) {
             break;
         }
         m += 1;
@@ -217,7 +225,66 @@ fn should_mask_value(value: &str, quoted: bool) -> bool {
     if !quoted && (v.starts_with('{') || v.starts_with('[')) {
         return false; // 嵌套结构的开头，不是值
     }
+    if !quoted && is_block_scalar_indicator(v) {
+        return false; // YAML 块标量的标记，真正的值在下面几行，由 mask_secrets 处理
+    }
     true
+}
+
+/// YAML 块标量标记：`|`、`>`，可带 `-`、`+` 或缩进数字。
+fn is_block_scalar_indicator(v: &str) -> bool {
+    let mut chars = v.chars();
+    matches!(chars.next(), Some('|' | '>')) && chars.all(|c| matches!(c, '-' | '+') || c.is_ascii_digit())
+}
+
+/// 行首空白的宽度。
+fn indent_of(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+}
+
+/// 敏感键名后跟 YAML 块标量标记的行（如 `  password: |`）。
+fn starts_sensitive_block(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    let Some(colon) = trimmed.rfind(':') else { return false };
+    let value = trimmed[colon + 1..].trim();
+    if !is_block_scalar_indicator(value) {
+        return false;
+    }
+    let chars: Vec<char> = trimmed[..colon + 1].chars().collect();
+    key_before(&chars, chars.len() - 1).map_or(false, |k| is_sensitive_key(&k))
+}
+
+/// URL 里的密码：`scheme://user:password@host` 只遮蔽 password。
+fn mask_url_credentials(line: &str) -> (String, usize) {
+    let mut out = String::new();
+    let mut count = 0;
+    let mut rest = line;
+    while let Some(pos) = rest.find("://") {
+        let (before, after) = rest.split_at(pos + 3);
+        out.push_str(before);
+        let auth_end = after
+            .find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace() || c == '"' || c == '\'')
+            .unwrap_or(after.len());
+        let authority = &after[..auth_end];
+        match authority.rfind('@') {
+            Some(at) => {
+                let userinfo = &authority[..at];
+                match userinfo.find(':') {
+                    Some(colon) if colon + 1 < userinfo.len() && &userinfo[colon + 1..] != MASK => {
+                        out.push_str(&userinfo[..colon + 1]);
+                        out.push_str(MASK);
+                        out.push_str(&authority[at..]);
+                        count += 1;
+                    }
+                    _ => out.push_str(authority),
+                }
+            }
+            None => out.push_str(authority),
+        }
+        rest = &after[auth_end..];
+    }
+    out.push_str(rest);
+    (out, count)
 }
 
 /// 键名规则：一行里可能有多个键值对（压缩过的 JSON），逐个处理。
@@ -344,8 +411,36 @@ pub fn mask_secrets(content: &str, path: &Path) -> (String, usize) {
     let mut count = 0;
     let mut in_pem = false;
     let mut pem_masked = false;
+    // YAML 块标量：敏感键名所在行的缩进；比它缩进更深的后续行都是值
+    let mut block_indent: Option<usize> = None;
+    let mut block_masked = false;
     for raw in content.split_inclusive('\n') {
         let (line, eol) = split_eol(raw);
+        if let Some(key_indent) = block_indent {
+            if line.trim().is_empty() {
+                if !block_masked {
+                    out.push_str(raw);
+                }
+                continue;
+            }
+            if indent_of(line) > key_indent {
+                if !block_masked {
+                    out.push_str(&line[..indent_of(line)]);
+                    out.push_str(MASK);
+                    out.push_str(eol);
+                    count += 1;
+                    block_masked = true;
+                }
+                continue;
+            }
+            block_indent = None;
+        }
+        if config && starts_sensitive_block(line) {
+            block_indent = Some(indent_of(line));
+            block_masked = false;
+            out.push_str(raw);
+            continue;
+        }
         if in_pem {
             if line.contains("-----END") && line.contains("PRIVATE KEY") {
                 in_pem = false;
@@ -358,17 +453,19 @@ pub fn mask_secrets(content: &str, path: &Path) -> (String, usize) {
             }
             continue;
         }
-        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") && !line.contains("-----END") {
+        // 包括 `PRIVATE KEY-----` 与 PGP 的 `PRIVATE KEY BLOCK-----`
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") && !line.contains("-----END") {
             in_pem = true;
             pem_masked = false;
             out.push_str(raw);
             continue;
         }
-        let (l1, c1) = if config { mask_by_key(line) } else { (line.to_string(), 0) };
+        let (l0, c0) = mask_url_credentials(line);
+        let (l1, c1) = if config { mask_by_key(&l0) } else { (l0, 0) };
         let (l2, c2) = mask_by_shape(&l1);
         out.push_str(&l2);
         out.push_str(eol);
-        count += c1 + c2;
+        count += c0 + c1 + c2;
     }
     (out, count)
 }
@@ -904,5 +1001,62 @@ mod mask_tests {
         let (twice, n) = mask(&once, "a.json");
         assert_eq!(n, 0);
         assert_eq!(once, twice);
+    }
+}
+
+// 阶段 5 审查发现的回归测试（R3）
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn mask(content: &str, file: &str) -> (String, usize) {
+        mask_secrets(content, Path::new(file))
+    }
+
+    #[test]
+    fn key_inside_a_quoted_string_keeps_the_closing_quote() {
+        let (out, _) = mask("{\"url\": \"https://x?token=abc\", \"m\": 1}", "a.json");
+        assert!(out.ends_with("\", \"m\": 1}"), "{}", out);
+        assert!(!out.contains("=abc"));
+        let (out2, _) = mask("{\"command\": \"FOO_TOKEN=abc npm start\"}", "a.json");
+        assert!(out2.ends_with("\"}"), "{}", out2);
+    }
+
+    #[test]
+    fn url_credentials_are_masked_in_any_file() {
+        let (out, n) = mask("DATABASE_URL=postgres://u:hunter2@h:5432/db\n", ".env");
+        assert_eq!(n, 1, "{}", out);
+        assert!(!out.contains("hunter2"));
+        assert!(out.contains("postgres://u:") && out.contains("@h:5432/db"));
+        let (plain, n2) = mask("see https://example.com/a:b and git@github.com:x/y\n", "notes.md");
+        assert_eq!(n2, 0, "{}", plain);
+        let (again, n3) = mask(&out, ".env");
+        assert_eq!((again.as_str(), n3), (out.as_str(), 0), "已遮蔽的 URL 再遮蔽应不变");
+    }
+
+    #[test]
+    fn yaml_block_scalar_secret_is_masked() {
+        let src = "db:\n  password: |\n    s3cr3t-line\n    more-secret\n  host: h\n";
+        let (out, n) = mask(src, "c.yml");
+        assert_eq!(n, 1, "{}", out);
+        assert!(!out.contains("s3cr3t-line") && !out.contains("more-secret"));
+        assert!(out.contains("password: |") && out.ends_with("  host: h\n"));
+    }
+
+    #[test]
+    fn pgp_private_key_block_is_masked() {
+        let src = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\nabc\n-----END PGP PRIVATE KEY BLOCK-----\n";
+        let (out, n) = mask(src, "key.asc");
+        assert_eq!(n, 1);
+        assert!(!out.contains("lQOYBF") && out.contains("-----END PGP PRIVATE KEY BLOCK-----"));
+    }
+
+    #[test]
+    fn unc_paths_are_rejected_before_resolving() {
+        let root = std::env::temp_dir();
+        for p in [r"\\server\share\x.txt", "//server/share/x.txt"] {
+            let err = resolve_in_scope(p, &[root.clone()]).unwrap_err();
+            assert!(err.starts_with("路径不合法"), "{} → {}", p, err);
+        }
     }
 }
