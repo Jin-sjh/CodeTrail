@@ -25,7 +25,7 @@
 | 维度 | 状态 |
 |---|---|
 | 完整性 | `tasks.md` 9/9 个任务与 1 项集成检查已完成；2 份规格变更共 9 条 ADDED 需求，均在代码中找到实现 |
-| 正确性 | 9/9 条需求有对应实现与测试；22 个场景都有测试覆盖。其中“越界符号链接被拒绝”的文件链接用例在本机因权限跳过，目录链接用例在本机真实运行 |
+| 正确性 | 9/9 条需求有对应实现与测试；22 个场景都有测试覆盖（审查修复后规格增至 28 个场景，新增的 6 个均有测试，见“审查”）。其中“越界符号链接被拒绝”的文件链接用例在本机因权限跳过，目录链接用例在本机真实运行 |
 | 一致性 | 设计决策 1–10 均已遵循；决策 5 的文字与实现有一处出入，已修订（见 W2） |
 
 需求与实现的对应：
@@ -67,34 +67,52 @@
 
 ## 审查
 
+独立审查：由一个只拿到代码与需求文档、没有拿到本人结论的子 agent 只读审查 `4f8cea7..954d8de`，它运行了 `cargo test`、`npx vitest run`，并在仓库外的临时 crate 里复现问题。每条意见都先核实再处理。
+
 | 意见 | 来源 | 处理 |
 |---|---|---|
+| 1（重要）扫描目录里的链接（如 `~/Downloads/proj -> ~`）会被当成项目，`register` 解析后把整个 HOME 登记为根目录，之后可读写 `~/.ssh` 等 | 独立审查（在本机用目录联接复现） | **已修复** `4ad2753`：`register` 拒绝 HOME、其上级与文件系统根目录；新增 `register_within`，项目只在解析后仍位于扫描目录之内时登记。先写 3 个测试（编译失败即先失败），实现后通过；把两处检查分别去掉，对应测试都会失败。规格 `file-access-scope` 增加 2 个场景，设计决策 3 补充说明 |
+| 2（次要）范围校验在拒绝前会访问文件系统，Windows 上 UNC 路径可能先发起 SMB 连接 | 独立审查（推断） | **已修复**：解析前直接拒绝以两个反斜杠或两个斜杠开头的路径。修复前同一用例耗时约 2.8 秒（与网络访问一致），修复后整套测试 0.2 秒；规格增加 1 个场景 |
+| 3（次要）其他字符串里的 `token=...` 被遮蔽时吃掉右引号，显示成非法 JSON | 独立审查（已复现） | **已修复**：不带引号的值遇到引号即停；回归测试 `key_inside_a_quoted_string_keeps_the_closing_quote`，修复前失败。规格增加 1 个场景 |
+| 4（次要）常见格式漏遮蔽：URL 里的密码、YAML 块标量、PGP 私钥块；逗号截断、MCP 参数数组、`session`/`cookie` 键 | 独立审查（已复现） | **部分修复**：URL 密码、YAML 块标量、PGP 私钥块已处理，各有回归测试且修复前失败，已遮蔽内容再遮蔽保持不变；规格增加 2 个场景并扩充识别规则。逗号截断、参数数组、`session`/`cookie` 未处理，写入“未覆盖的范围”（遮蔽本就是尽力而为） |
+| 5（次要，历史遗留）读取失败后仍可编辑，保存会用占位文字覆盖文件 | 独立审查（推断） | **记为范围外问题 I-005**，未在本任务修复 |
+| 6（次要）3 个文件符号链接用例在 Windows 上走跳过分支，等于没测；缺少登记拒绝链接的测试 | 独立审查（已运行） | 登记相关测试已补（见 1，且在本机经目录联接真实运行）；文件符号链接用例留待 CI |
+| 7（次要）设计称 canonicalize “统一大小写”，对未存在部分不成立，只会误拒、不会误放 | 独立审查（推断） | **已修订设计措辞**，不改代码 |
+| 规格一致性 W2：设计决策 5 未写“单独的 key 不算敏感” | `vr-spec-verify` | 已修订 `design.md`（`e939c19`） |
+| 规格一致性 W1：活动日志与对话详情里的文件链接若不在范围内会被拒绝，提案未写明 | `vr-spec-verify` | **待你确认** |
+
+修复后验证：`cargo test` 76 passed（新增 3 个登记测试与 5 个审查回归测试），`cargo check` 0 警告；前端未改动。
 
 ## QA
 
-<实测的路径和结果。没有浏览器工具时写“未做真实浏览器验证”，并写明用什么代替。>
+本项目是 Tauri 桌面应用，真实使用方式是在桌面窗口里操作工具页。
+
+- **未做真实窗口验证。** `npm run tauri dev` 在 Windows 本机两次都没能启动窗口（Vite 监听到被锁定的 Rust 构建产物报 `EBUSY`，记为 I-004）；本会话也没有能操作原生窗口的工具。
+- 替代证据：后端命令层用例（经核心函数，覆盖四个命令的范围检查、遮蔽、登记与“读遮蔽 → 显示密钥 → 编辑 → 保存”的流程）与前端 DOM 层测试（Testing Library 模拟点击与键盘：展开工具 → 目录 → 文件 → 遮蔽提示 → 显示密钥 → 编辑 → 保存确认）。
+- 需要你在本机手动走一遍：展开工具、打开含密钥的配置看到遮蔽、显示密钥、编辑后保存、取消保存、访问范围外路径报错。
+- 无障碍：确认弹层使用 `role="dialog"`、`aria-modal`、`aria-labelledby`，打开时焦点在“确认保存”，Esc 关闭；没有做读屏器实测。
 
 ## 验收条件
 
-对应 `proposal.md` 的验收条件，逐条给出证据。
+在提交 `f236b81`、Windows 本机上运行。
 
 | 验收条件 | 证据（测试名、命令输出或可观察结果） | 结论 |
 |---|---|---|
+| 1. 范围外路径对读、写、列目录、打开均返回明确错误 | `access_tests::all_four_commands_reject_paths_outside_the_roots`（断言 `路径不在允许范围内` 且范围外文件未被改动）；`security::tests::rejects_path_outside_every_root` | 通过 |
+| 2. `..` 与越界符号链接被拒绝 | `access_tests::dot_dot_traversal_is_rejected_by_every_command`；`rejects_dot_dot_*`、`rejects_directory_symlink_pointing_outside_root`（本机经目录联接真实运行）；`link_in_search_dir_pointing_outside_is_not_registered`（真实运行）。3 个文件符号链接用例本机跳过 | 通过；文件符号链接部分待 CI |
+| 3. 范围内读写、列目录可用；范围内新文件可写 | `access_tests::legitimate_read_write_list_inside_root_still_work`、`scanned_projects_become_accessible_only_after_registration`；原有 5 个迁移测试断言不变 | 通过 |
+| 4. JSON、TOML、`.env` 密钥默认遮蔽且键名保留；显示密钥后读到原文；普通内容不误遮蔽 | `mask_tests::json_secret_values_are_masked_and_keys_kept`、`toml_env_and_yaml_are_masked`、`similar_key_names_are_not_masked`、`plain_text_and_short_strings_are_not_masked`；`access_tests::read_masks_by_default_and_reveal_returns_the_original` | 通过 |
+| 5. 保存含遮蔽标记时后端拒绝；遮蔽状态下界面不能编辑 | `access_tests::save_rejects_masked_placeholder_and_leaves_the_file_unchanged`；前端“有遮蔽时显示处数提示，并禁用‘编辑’” | 通过 |
+| 6. 保存与 Ctrl/Cmd+S 先出现二次确认，取消不调用写入 | 前端“点‘保存’先弹出确认并显示文件路径……”“在确认弹层点‘取消’不写入……”“Ctrl+S 先弹出确认……（I-001）” | 通过 |
+| 7. `cargo check`、`cargo test`、lint、`npm test`、build、`npm audit` 通过；CI 三平台通过 | `cargo check` 0 警告；`cargo test` 76 passed；lint 0 problems；`npm test` 19 passed；build 通过；`npm audit` 0 vulnerabilities | 本机通过；**CI 未验证**（需推送并开 PR，阶段 6 经你同意后进行） |
+| 8. 规则、后端目录规则、基线中关于“任意路径”的描述已更新，`manifest verify` 全部 ok | `project.md`、`scopes/tauri-backend.md`、`scopes/frontend.md`、`baseline.md` 已更新；`manifest.mjs verify` 输出 `All managed files match the manifest.` | 通过 |
 
 ## 未覆盖的范围
 
-<没有验证到的行为、环境或数据，以及原因。>
-
-## 交付
-
-变更说明：<项目没有 CHANGELOG 时写在这里；有的话写“见 CHANGELOG”。>
-
-| 步骤 | 状态 | 链接或说明 |
-|---|---|---|
-| 正式规格已同步 | | |
-| PR | | |
-| 合并 | | |
-| 发布 | | |
-| 发布后验证 | | |
-
-本任务记下的范围外问题：<问题清单里的编号和当前状态；没有时写“无”。>
+- 真实桌面窗口里的手动操作（I-004，且本会话无原生窗口工具）。
+- CI 三平台运行，以及 3 个文件符号链接用例（本机无权限跳过），要等推送开 PR。
+- 遮蔽的已知漏网：不带引号的值遇到逗号会截断（`PASSWORD=ab,cd` 仍显示 `,cd`）；命令行参数数组里的密钥（如 `"args": ["--api-key", "..."]`）；`session`、`cookie` 等键名；非配置文件里的 `password: xxx` 只靠形态规则。遮蔽是尽力而为，界面不宣称“已脱敏”。
+- 活动日志与 Cursor 对话详情的内容不遮蔽（提案已排除）。
+- 读取失败后仍可编辑并覆盖文件（I-005，历史行为）。
+- 规格一致性 W1：活动日志与对话详情里指向范围外文件的链接会被拒绝，待你确认处理方式。
+- 带 `State` 参数的命令外壳本身没有测试，靠核心函数测试与编译覆盖。
