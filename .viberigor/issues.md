@@ -38,3 +38,15 @@
 - 复现：`npm ls react @types/react`。升级后类型检查是否通过：未核实。
 - 影响：类型与运行时行为可能不符（React 19 的类型有变化），目前 `tsc -b` 仍通过，没有已知故障。
 - 范围外的原因：R6 只声明依赖，不改类型包；升级可能需要同时修正类型错误。
+
+## I-004 开发环境：`npm run tauri dev` 在 Windows 上启动失败，Vite 的文件监听碰到被锁定的 Rust 构建产物
+
+- 状态：待提交
+- 严重程度：中
+- 发现于：2026-12-10，restrict-file-access-and-mask-secrets（R3），阶段 4 的 CP5 手动验证，提交 c51cb33
+- 位置：`vite.config.ts` 的 `server`（没有 `watch.ignored`）；`src-tauri/target/`
+- 现象：运行 `npm run tauri dev`，Vite 启动后 Tauri 开始 `cargo run`；Vite 的监听器同时监听到 `src-tauri/target/debug/build/code-trail/<hash>/out/code_trail.dll`，报 `Error: EBUSY: resource busy or locked, watch ...` 后退出，Tauri 随即报 `The "beforeDevCommand" terminated with a non-zero status code`，应用窗口没有出现。事先单独 `cargo build` 再启动也同样失败。cargo 同时提示 `output filename collision at ...\code_trail.pdb`（lib 与 bin 目标同名），可能是每次都重新链接的原因，未核实。
+- 预期：`npm run tauri dev` 能启动开发窗口；Tauri 官方模板通常在 Vite 配置里忽略 `src-tauri` 目录的监听（未对照官方文档核实）。
+- 复现：Windows 本机，`npm run tauri dev`。
+- 影响：Windows 上无法用开发模式运行桌面应用，涉及前后端契约的改动只能靠自动测试，无法在真实窗口里手动验证。macOS 与 Linux 是否受影响：未核实。
+- 范围外的原因：R3 只改文件命令的范围、遮蔽和工具页的读写流程，不涉及开发服务器配置；不修它 R3 的自动验收也能通过。

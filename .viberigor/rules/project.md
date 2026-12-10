@@ -41,7 +41,7 @@
 依据：`package.json`、`tsconfig.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和现有源码。
 
 - 技术栈是 Tauri 2（Rust 后端）加 React 18、TypeScript（`strict`）、Vite 6、Tailwind CSS 3。前端与后端只通过 Tauri 命令（`invoke`）通信，契约的细节见两份目录规则。
-- 后端有 24 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests` 与 `mod feature_tests`）；前端有 Vitest 测试（仪表盘与应用壳，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
+- 后端有 68 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，以及 `src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试）；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
 - 仓库里有历史遗留的受版本控制文件：`src-tauri/src/main.rs.bak`、`tsconfig.tsbuildinfo`、根目录的 QA 报告和 `figma-flow-visualization.html`。它们不在任何任务范围内时不动、不删，发现问题告诉用户。
 - 提交信息沿用现有历史的写法：`<类型>: <中文描述>`，如 `feat: 增强文件处理与数据可视化`。
 - 面向用户的界面文案和项目文档用中文。
@@ -50,7 +50,7 @@
 
 依据：`.viberigor/artifacts/project/architecture/architecture.md`。
 
-- 后端只读访问外部 AI 工具的数据：SQLite 一律用 `SQLITE_OPEN_READ_ONLY` 打开。唯一的写操作是 `save_file_content`，新增写入的命令要先在设计里写明路径范围。
+- 后端只读访问外部 AI 工具的数据：SQLite 一律用 `SQLITE_OPEN_READ_ONLY` 打开。唯一的写操作是 `save_file_content`，它受路径范围限制、拒绝含遮蔽标记的内容，前端写入前必须经过确认弹层（见“安全与授权”）；新增写入的命令要先在设计里写明路径范围。
 - 工具显示名 `Cursor`、`CodeBuddy`、`Claude Code` 是前后端共用的隐式主键（后端 `match`、`tool_name` 字段，前端 `toolMeta` 与过滤条件）。改名要前后端同时改，并补测试。
 - 新命令必须同时写进 `main.rs` 的 `generate_handler!`，并在 `src/types.ts` 中声明返回类型。
 - 仪表盘的“活动趋势”目前没有真实的按日期数据，只显示空状态；不要再用随机数或估算值伪造趋势，有真实时间序列数据后再接入。
@@ -102,9 +102,9 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 |---|---|---|
 | `src/**`（TypeScript、TSX、CSS） | `npm run lint`、`npm test`、`npm run build`（类型检查加构建） | 已写入 CI（三平台通过）；本机手工运行通过（2026-12-08） |
 | `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
-| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（24 个测试） | 只能手工运行；2026-12-08 在本机通过（24 passed） |
+| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（68 个测试） | 已写入 CI；2026-12-10 在本机通过（68 passed，其中 3 个文件符号链接用例在无权限的 Windows 上跳过） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |
-| 前端行为 | `npm test`（Vitest，14 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳和 `Tools.tsx` 的文件保存（Ctrl+S 与保存按钮）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
+| 前端行为 | `npm test`（Vitest，19 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳和 `Tools.tsx` 的文件保存（二次确认、Ctrl+S 与保存按钮）与密钥遮蔽（提示、显示密钥、遮蔽下禁止编辑）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
 
 - 说“做完”前报实际跑过的命令和结果；没跑或跑不了要说明原因。
 - 新增或升级依赖后立即运行 `npm audit`，把结果记进验证记录；不能只凭版本号或 peer 范围判断安全（R7 中 Vitest 3 就带来了 2 个 critical 漏洞）。
@@ -116,7 +116,8 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 ## 安全与授权
 
 - 本应用读取用户机器上 AI 编程工具的本地数据（对话、活动记录、配置）。这些内容不得写进日志、提交、Issue 或测试夹具。
-- 现有命令 `read_file_content`、`save_file_content`、`open_path`、`list_dir_contents` 接受前端传入的任意路径，没有路径范围限制（见 `src-tauri/src/main.rs`）。新增或修改文件系统相关的命令前，先在设计里写明可访问的路径范围，不在没有用户确认的情况下扩大它。
+- 文件命令 `read_file_content`、`save_file_content`、`open_path`、`list_dir_contents` 只能访问允许范围（R3，2026-12-10）：三个工具的数据目录（`~/.cursor`、`~/.codebuddy`、`~/.claude`）、系统数据目录下的 `Cursor` 与 `CodeBuddy CN`，以及本次运行中 `scan_project_data` 登记的项目目录。校验在 `src-tauri/src/security.rs` 的 `resolve_in_scope`：展开 `~` 后解析 `..` 与符号链接，按路径组件比较。范围外一律报错，不静默返回空。新增或修改文件系统相关的命令必须走同一个校验，扩大允许范围前先在设计里写明并经用户确认。
+- `read_file_content` 默认遮蔽疑似密钥（`security::mask_secrets`，标记 `•••[已遮蔽]•••`），只有用户点“显示密钥”才传 `reveal: true`。遮蔽是尽力而为，不是安全边界，界面不宣称“已脱敏”。活动日志与 Cursor 对话详情尚未遮蔽。
 - `.env*` 已被 `.gitignore` 忽略，不要提交密钥或令牌。
 
 推送、开 PR、合并、部署、改线上数据：每次都要发起人在当前会话里明确同意。

@@ -140,7 +140,15 @@
 | S6-1 | 1 需求 | `proposal.md` | vr-spec-propose | 已完成 | 用户确认范围、验收和 5 条假设 | 无 |
 | S6-2 | 2 方案 | `design.md`，公共契约逐项确认 | vr-spec-propose | 已完成 | 用户确认 4 项契约与取舍（读文件返回结构、遮蔽标记、不新增依赖、应用内弹层） | 无 |
 | S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 已完成 | 提交 4f8cea7；用户确认 | 无 |
-| S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 进行中 | 任务起点提交 4f8cea7；`verification.md` 逐任务记录 | CP1：任务 1.1 |
+| S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 已完成 | 任务起点提交 4f8cea7；CP1 85b6e10、CP2 f2e82e3、CP3 327dfce/0a166bf、CP4 c51cb33、CP5 本次提交；`verification.md` 逐任务记录；`cargo test` 68、`npm test` 19、lint/build/audit 通过；真实窗口手动验证未做（I-004） | 阶段 5 |
+| S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、vr-code-review-and-quality | 未开始 | | 等用户确认后开始 |
+
+### 事件历史
+
+- `2026-12-09` `S6-4`：一次 shell 命令里的 `$(...)` 触发 Git Bash 的 fork 失败（`CreateProcessW failed, errno 13`），规格与任务的提交已完成、后续步骤没执行；改为分步重做。
+- `2026-12-09` `S6-4` 1.1：Windows 的 `canonicalize` 会按字面折叠不存在路径里的 `..`，与设计假设不同，结果仍是拒绝，测试改为接受两种错误文案；本机没有符号链接权限，3 个文件符号链接用例跳过，目录链接改用 junction 在本机真实运行。
+- `2026-12-09` `S6-4` 2.1：单独的键名 `key` 不算敏感（避免误伤快捷键配置），同步修改规格。
+- `2026-12-10` `S6-4` 5.1：`npm run tauri dev` 因 Vite 监听到被锁定的 Rust 构建产物（`EBUSY`）启动失败，记为 I-004；真实窗口验证未做。
 
 ## 安装结果
 

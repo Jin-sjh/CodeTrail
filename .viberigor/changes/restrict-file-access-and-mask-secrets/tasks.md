@@ -60,7 +60,7 @@
 
 ## 5. 文档与全量验证（CP5）
 
-- [ ] 5.1 文档同步与全量验证
+- [x] 5.1 文档同步与全量验证
   - Files: `.viberigor/rules/project.md`、`.viberigor/rules/scopes/tauri-backend.md`、`.viberigor/rules/scopes/frontend.md`、`.viberigor/artifacts/project/context/baseline.md`、`.viberigor/changes/restrict-file-access-and-mask-secrets/verification.md`
   - Steps: 把“任意路径无限制”的描述改为新的允许范围与遮蔽约定；更新测试数量；重新登记受管文件哈希；跑全量验证并记入 `verification.md`
   - Verify: `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`、`npm audit` 全部通过；`node .claude/skills/vr-onboard/scripts/manifest.mjs verify` 全部 ok；手动在 `npm run tauri dev` 里验证展开工具、看遮蔽、显示密钥、保存确认、范围外路径报错——无法运行时在验证记录里写“未验证”
