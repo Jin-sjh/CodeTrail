@@ -46,13 +46,13 @@
 
 ## 4. 前端（CP4）
 
-- [ ] 4.1 契约适配与遮蔽 UI
+- [x] 4.1 契约适配与遮蔽 UI
   - Files: `src/types.ts`、`src/pages/Tools.tsx`、`src/pages/Tools.test.tsx`
   - Steps: 先改测试：`read_file_content` 桩返回 `{ content, masked_count }`，新增用例“有遮蔽时显示提示与处数、编辑按钮禁用”“点显示密钥后以 `reveal: true` 重新读取并可编辑”“无遮蔽时行为不变”；再改 `types.ts` 与 `handleViewFile`（读取并保存 `masked_count`、是否已显示密钥的状态），加提示条与“显示密钥”按钮，并让“编辑”按钮在遮蔽状态下禁用
   - Verify: `npm test -- src/pages/Tools.test.tsx` 通过；`npm run lint` 退出码 0 且无新警告
   - Depends on: 3.2
 
-- [ ] 4.2 保存二次确认弹层
+- [x] 4.2 保存二次确认弹层
   - Files: `src/pages/Tools.tsx`、`src/pages/Tools.test.tsx`
   - Steps: 先改测试：保存按钮与 Ctrl+S 都先出现含文件路径的弹层，点“确认保存”才调用 `save_file_content`（原 I-001 回归用例的期望仍为最新内容 `origabc`），点“取消”不调用；实现 `requestSave` 与弹层，保留 `handleSaveFile` 的 `useCallback`、依赖与 effect 的先后顺序（见 I-001）；后端拒绝保存时用现有的“保存失败”提示显示错误
   - Verify: `npm test` 全部通过；`npm run lint` 0 错误 0 警告；`npm run build` 退出码 0

@@ -22,6 +22,12 @@ export interface FileInfo {
   modified: number;
 }
 
+// read_file_content 的返回：masked_count 是被遮蔽的疑似密钥处数（reveal 为 true 时为 0）
+export interface FileContent {
+  content: string;
+  masked_count: number;
+}
+
 export interface ProjectToolData {
   project_name: string;
   project_path: string;
