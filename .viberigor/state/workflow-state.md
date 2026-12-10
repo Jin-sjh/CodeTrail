@@ -141,7 +141,8 @@
 | S6-2 | 2 方案 | `design.md`，公共契约逐项确认 | vr-spec-propose | 已完成 | 用户确认 4 项契约与取舍（读文件返回结构、遮蔽标记、不新增依赖、应用内弹层） | 无 |
 | S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 已完成 | 提交 4f8cea7；用户确认 | 无 |
 | S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 已完成 | 任务起点提交 4f8cea7；CP1 85b6e10、CP2 f2e82e3、CP3 327dfce/0a166bf、CP4 c51cb33、CP5 本次提交；`verification.md` 逐任务记录；`cargo test` 68、`npm test` 19、lint/build/audit 通过；真实窗口手动验证未做（I-004） | 阶段 5 |
-| S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性：无 CRITICAL，W2 已修、W1 用户确认保持拒绝并写入规格；回归：本机全部通过（`f236b81`：cargo 76、vitest 19）；审查 7 条：1–4 已修（`4ad2753`、`f236b81`），5 记为 I-005，6、7 已处理；QA 未做真实窗口验证（I-004） | 已完成 | 阶段 6 |
+| S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性：无 CRITICAL，W2 已修、W1 用户确认保持拒绝并写入规格；回归：本机全部通过（`f236b81`：cargo 76、vitest 19）；审查 7 条：1–4 已修（`4ad2753`、`f236b81`），5 记为 I-005，6、7 已处理；QA 未做真实窗口验证（I-004） | 已完成 | 无 |
+| S6-6 | 6 交付 | 正式规格、变更说明、推送、PR、范围外问题 | vr-spec-sync、vr-git-workflow-and-versioning、vr-issue-capture | 进行中 | 正式规格已建（`.viberigor/specs/`）；推送到 `feat/r3-file-access-scope`（`37a0ad3`）；PR 由用户开 | 等用户开 PR、决定范围外问题 |
 
 ### 事件历史
 

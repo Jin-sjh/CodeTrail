@@ -131,8 +131,8 @@
 | 步骤 | 状态 | 链接或说明 |
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/file-access-scope/spec.md`（5 条需求）、`.viberigor/specs/secret-masking/spec.md`（4 条需求），与规格变更一致 |
-| 推送 | 未做 | 等你同意 |
-| PR | 未做 | 描述草稿：`pr-description.md` |
+| 推送 | 已完成（2026-12-10，你同意） | 分支 `feat/r3-file-access-scope`，推到提交 `37a0ad3` |
+| PR | 未做（由你开） | 描述草稿：`pr-description.md`；创建入口 https://github.com/Jin-sjh/CodeTrail/pull/new/feat/r3-file-access-scope |
 | CI | 未做 | 依赖推送与 PR |
 | 合并 | 未做 | 依赖 PR |
 | 发布 | 不适用 | 本项目没有发布流程 |
