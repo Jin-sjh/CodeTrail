@@ -20,22 +20,50 @@
 
 ## 规格一致性
 
-<`vr-spec-verify` 的汇总表、问题清单和结论。CRITICAL 写明如何修复；WARNING 写明已修复或留待用户确认的理由。检查不可用而改为手工检查时在这里注明。>
+`vr-spec-verify` 的结果（2026-12-10，只读产物与代码，不运行测试）：
+
+| 维度 | 状态 |
+|---|---|
+| 完整性 | `tasks.md` 9/9 个任务与 1 项集成检查已完成；2 份规格变更共 9 条 ADDED 需求，均在代码中找到实现 |
+| 正确性 | 9/9 条需求有对应实现与测试；22 个场景都有测试覆盖。其中“越界符号链接被拒绝”的文件链接用例在本机因权限跳过，目录链接用例在本机真实运行 |
+| 一致性 | 设计决策 1–10 均已遵循；决策 5 的文字与实现有一处出入，已修订（见 W2） |
+
+需求与实现的对应：
+
+- file-access-scope：允许范围 → `main.rs` 的 `fixed_roots`、`current_roots`，`security.rs` 的 `AccessScope`；路径规范化 → `security::resolve`、`resolve_in_scope`；不存在的路径 → `resolve` 接回未存在部分，`list_dir_core` 对不存在目录返回空列表；写入确认 → `Tools.tsx` 的 `requestSave`、确认弹层；保留的 10 MB 限制 → `read_file_core`。
+- secret-masking：默认遮蔽与识别规则 → `security::mask_secrets`、`mask_by_key`、`mask_by_shape`；手动显示 → `read_file_core` 的 `reveal` 与 `Tools.tsx` 的“显示密钥”；遮蔽下禁止编辑 → `Tools.tsx` 的“编辑”按钮 `disabled`，`save_file_core` 拒绝 `MASK`。
+
+### CRITICAL
+
+无。
+
+### WARNING
+
+- **W1 活动日志与对话详情里的文件链接可能被拒绝（需你确认）**：`Tools.tsx:401`（`handleLogClick` 打开 `log.file_path`）与 `Tools.tsx:846`（对话详情“涉及文件”）会打开工具记录里引用的任意项目文件。这些文件若不在三个工具目录或本次已扫描的项目里，现在会弹出“无法读取文件：路径不在允许范围内”。这符合你定下的“其余一律拒绝”，但提案的“需保留的现有行为”没有提到这两个入口，属于未写明的行为变化。处理：保持拒绝并把它写进提案与规格（推荐，不扩大范围），或者另开需求讨论是否把日志里引用的项目目录也纳入登记。
+- **W2 设计决策 5 未写明“单独的 key 不算敏感”**：实现与规格已在任务 2.1 改为键名至少两个片段时 `key` 才敏感，`design.md` 仍只列出 `key`。已修订 `design.md` 决策 5，与规格、实现一致。
+
+### SUGGESTION
+
+- `Tools.tsx:842` 用 `fp.startsWith('/')` 判断对话里的文件是否可打开，Windows 路径永远不可点。这是历史行为，与 R3 无关，属于 R4 多平台的范围。
+
+### 结论
+
+没有 CRITICAL；WARNING 2 条（W2 已修复，W1 待你确认），SUGGESTION 1 条。本检查不代表验收通过，验收证据见下面各节。
 
 ## 回归验证
 
-失败项逐个对照测试基线，标明是新增还是历史遗留。
+在 Windows 本机、提交 `954d8de`（此后只改了文档）上运行，对照 `baseline.md`。
 
 | 类别 | 命令 | 结果 | 新增失败 | 历史遗留 |
 |---|---|---|---|---|
-| 静态检查 | | | | |
-| 单元 | | | | |
-| 集成 | | | | |
-| 兼容性回归 | | | | |
-| 端到端 | | | | |
-| 性能与安全 | | | | |
+| 静态检查 | `npm run lint`；`npm run build`（含 `tsc -b`）；`cargo check --manifest-path src-tauri/Cargo.toml` | lint 0 problems；类型检查与构建通过；`cargo check` 0 警告 | 无 | 构建的 chunk 超过 500 kB 警告（历史） |
+| 单元 | `cargo test --manifest-path src-tauri/Cargo.toml`；`npm test` | 68 passed；3 个文件 19 passed | 无 | 无 |
+| 集成 | `cargo test` 中的 `access_tests::masked_read_reveal_edit_save_flow_keeps_the_secret` 等命令层用例 | 通过：读遮蔽 → 显示密钥 → 编辑 → 保存后原密钥仍在、文件无标记 | 无 | 无 |
+| 兼容性回归 | 原有 24 个 Rust 测试（其中 5 个迁移为调用核心函数、断言不变）；`Dashboard.test.tsx` 7 个、`App.test.tsx` 4 个 | 全部通过 | 无 | 无 |
+| 端到端 | `npm run tauri dev` | **未运行成功**：Vite 监听到被锁定的 Rust 构建产物报 `EBUSY`，窗口未出现 | 无（与本任务无关） | I-004（开发服务器配置，已记入问题清单） |
+| 性能与安全 | `npm audit`；范围与遮蔽的安全用例（见单元） | 0 vulnerabilities；越界、`..`、同名前缀、断开链接、目录联接用例通过 | 无 | 无 |
 
-没有运行的类别写明原因。
+没有运行的部分：CI 尚未在本变更上运行（需要推送并开 PR，阶段 6 经你同意后进行），3 个文件符号链接用例在本机跳过、也要等 CI 验证；遮蔽对大文件的性能没有专门测量（逐行线性扫描，读取前已有 10 MB 上限）。
 
 ## 审查
 

@@ -55,7 +55,7 @@
 4. **错误文案。** 范围外：`路径不在允许范围内: <原路径>`；包含 `..` 的未存在路径：`路径不合法: <原路径>`。不暴露规范化后的真实路径，避免泄露符号链接目标。
 
 5. **密钥遮蔽（`security::mask_secrets(content, path) -> (String, usize)`）。** 手写逐行扫描，不引入 `regex` 依赖（它只是传递依赖，直接用要新增依赖，需你同意，且本需求的规则不需要）。两类规则：
-   - **键名规则**，只对配置类文件启用（扩展名 `json`、`jsonc`、`toml`、`yaml`、`yml`、`ini`、`conf`、`cfg`、`properties`、`env`，以及以 `.env` 开头的文件名）。在行内识别 `键 : 值`、`键 = 值`、`"键": "值"`，把键名按非字母数字和驼峰边界切成片段，**最后一个片段**属于敏感词集合才遮蔽值：`key`、`token`、`secret`、`password`、`passwd`、`passphrase`、`credential`、`credentials`、`authorization`、`apikey`，如 `api_key`、`OPENAI_API_KEY`、`accessToken`。只看最后一个片段是为了不误伤 `tokenCount`、`keybindings`、`max_tokens`。值为布尔、`null`、空串时不遮蔽；数字值遮蔽。
+   - **键名规则**，只对配置类文件启用（扩展名 `json`、`jsonc`、`toml`、`yaml`、`yml`、`ini`、`conf`、`cfg`、`properties`、`env`，以及以 `.env` 开头的文件名）。在行内识别 `键 : 值`、`键 = 值`、`"键": "值"`，把键名按非字母数字和驼峰边界切成片段，**最后一个片段**属于敏感词集合才遮蔽值：`key`（键名至少两个片段才算，单独的 `key` 不算，避免误伤快捷键配置 `"key": "ctrl+s"`；阶段 4 任务 2.1 时补充）、`token`、`secret`、`password`、`passwd`、`passphrase`、`credential`、`credentials`、`authorization`、`apikey`，如 `api_key`、`OPENAI_API_KEY`、`accessToken`。只看最后一个片段是为了不误伤 `tokenCount`、`keybindings`、`max_tokens`。值为布尔、`null`、空串时不遮蔽；数字值遮蔽。
    - **形态规则**，对所有文件启用：`sk-`（≥20 字符）、`ghp_`/`gho_`/`ghu_`/`ghs_`/`github_pat_`、`xoxb-`/`xoxp-`/`xoxa-`、`AKIA` 加 16 位大写字母数字、`AIza` 加 35 位、`Bearer ` 后跟 ≥16 字符的令牌、三段式 JWT（`eyJ…`.`…`.`…`）；以及 `-----BEGIN … PRIVATE KEY-----` 到 `-----END … PRIVATE KEY-----` 之间的整块。
    - 遮蔽后的值统一替换为固定标记 `•••[已遮蔽]•••`，**不保留末几位**（避免泄露）；保留键名与引号，使文件仍能读懂。返回被遮蔽的处数。
    - 取舍：键名规则只看配置类文件，避免把代码里的 `const apiKey = process.env.X` 遮蔽掉；代价是非配置文件里的 `password: xxx` 只靠形态规则兜底。这是“尽力而为”的防护，不是安全边界，界面文案不承诺“已脱敏”。
