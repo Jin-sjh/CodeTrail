@@ -7,7 +7,7 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 8（v2 N1+N3：add-trace-model-and-claude-code-parser）
 - 分支：main（PR #1 至 #4 全部已合并，main 在 3fe0919，CI 三平台通过）
-- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 1 已确认，下一步阶段 2。R3、I-004 已合并；真实窗口手动验证未做
+- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 2，design.md 与规格待用户确认。R3、I-004 已合并；真实窗口手动验证未做
 - 当前需求及其目录：`.viberigor/changes/add-trace-model-and-claude-code-parser/`（需求来源 `.viberigor/artifacts/project/requirements/product-requirements-v2.md` 的 N1、N3）
 - 本任务起点提交与最近一次提交：起点 3fe0919；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005 暂缓
@@ -178,6 +178,7 @@
 | 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
 |---|---|---|---|---|---|---|
 | S8-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`；只读核查本机 Claude Code 记录结构（只统计字段名与数量，不输出内容）；用户决定：本任务不建库、会话项目取首个 `cwd`；`proposal.md` 已写，用户 2026-12-11 确认 | 阶段 2 |
+| S8-2 | 2 方案 | design.md、两份规格变更、工程评审；用户确认 | vr-spec-propose、vr-source-driven-development、独立评审子 agent | 已完成 | design.md（D1–D10、CP1–CP3）；specs/trace-model（7 条需求 11 个场景）、specs/claude-code-ingest（9 条 20 个）；OTel 属性名取自官方注册表（span 建议在新仓库，未读）；工程评审 10 条意见：第二轮只读结构核查后全部采纳，其中"重复记录"的成因被更正为"跨文件复制历史且 uuid 相同（7054 次）"，模型加 `record_id`/`origin_session_id`，跨文件去重交给 N2；时间解析改用已在 Cargo.lock 中的 chrono；冒烟运行按验收第 8 条作为真实数据例外并加环境变量开关 | 用户 2026-12-11 确认；下一步阶段 3 |
 
 ## 安装结果
 
