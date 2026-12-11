@@ -62,7 +62,7 @@
 
 ## 2. 主会话解析（CP2）
 
-- [ ] 2.1 主会话 fixture
+- [x] 2.1 主会话 fixture
   - Files: `src-tauri/tests/fixtures/claude_code/main/<虚构会话 id>.jsonl`（新增）
   - Steps: 按核查得到的字段名手写一个主会话，依次包含：
     - 首个轮次之前的一条 assistant 文本；
