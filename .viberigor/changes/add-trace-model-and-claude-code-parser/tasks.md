@@ -79,7 +79,7 @@
   - Verify: 文件里没有真实路径、用户名或内容。用 `grep` 检查，不含本机用户目录名和真实项目名。
   - No test needed: 测试数据，由 2.2 到 2.5 的测试使用。
 
-- [ ] 2.2 记录分类与轮次切分
+- [x] 2.2 记录分类与轮次切分
   - Files: `src-tauri/src/trace/claude_code.rs`（新增）、`src-tauri/src/trace/mod.rs`
   - Steps:
     - 先写会失败的测试。
