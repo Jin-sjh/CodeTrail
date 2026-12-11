@@ -5,19 +5,19 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 5 I-001 已修复）
-- 分支：main
-- 当前阶段与步骤：R7 已归档（PR #1 已开，CI 三平台通过，等待合并）；下一个任务回到阶段 1。R1、R6 已完成；待做：R2（需确认 CodeBuddy 真实目录）、R3、R4、R5、R5b、R8；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
-- 当前需求及其目录：无；R7 已归档到 `.viberigor/changes/archive/2026-12-08-add-frontend-tests-and-ci/`
-- 本任务起点提交与最近一次提交：无任务；接入 67b1707；阶段 1 `7f818f7`；阶段 2 `3e823df`；阶段 3 `ef57170`；收尾提交见下
-- 阻塞与所需输入：(a) 安装 Visual Studio Build Tools（C++ 桌面开发组件）以提供 `link.exe`，之后才能跑 `cargo check` 和 `cargo test`，等用户同意；(b) 是否引入前端测试框架（会新增依赖）；(c) `architecture.md`、`domain-model.md` 的“待确认”问题；(d) `npm audit` 报告的 8 个漏洞是否单独处理
-- 决定（2026-12-06）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
-- 待办（未阻塞收尾，留给后续任务）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：等待用户给出下一个任务
+- 活跃执行段：无（执行段 6 R3 已归档）
+- 分支：main（R3 的提交同时在远端分支 `feat/r3-file-access-scope`，即 PR #3）
+- 当前阶段与步骤：R3 已归档（PR #3 已开，CI 三平台通过，等待用户合并；真实窗口手动验证未做）；下一个任务回到阶段 1。R1、R6、R7、R3 已完成；待做：R2（需确认 CodeBuddy 真实目录）、R4、R5、R5b、R8；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
+- 当前需求及其目录：无；R3 已归档到 `.viberigor/changes/archive/2026-12-11-restrict-file-access-and-mask-secrets/`，R7 在 `.viberigor/changes/archive/2026-12-08-add-frontend-tests-and-ci/`
+- 本任务起点提交与最近一次提交：无活跃任务；R3 起点 `4f8cea7`，最近一次见 `git log`
+- 阻塞与所需输入：无。待你处理：合并 PR #3、本机手动验证 R3；“预防”4 条待你审核后写入项目规则；范围外问题 I-002 至 I-005 暂缓
+- 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
+- 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
+- 下一动作：等你审核 R3 的“预防”条目，之后等待下一个任务
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
-- 验证边界：本机只能用读代码和 `npm run build` 验证；Rust 相关改动在外部设备验证前不算通过
-- 最后更新时间：2026-12-05
+- 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上起不来（I-004），真实窗口验证需另想办法
+- 最后更新时间：2026-12-11
 
 ## 执行段 2
 
@@ -132,6 +132,7 @@
 - 类型：任务（R3 文件操作与敏感信息安全），等级 L3
 - 目标与范围：见 `changes/restrict-file-access-and-mask-secrets/proposal.md`
 - 开始时间：2026-12-09；任务起点提交 4f8cea7
+- 结束时间：2026-12-11
 
 ### 步骤表
 
@@ -142,7 +143,8 @@
 | S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 已完成 | 提交 4f8cea7；用户确认 | 无 |
 | S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 已完成 | 任务起点提交 4f8cea7；CP1 85b6e10、CP2 f2e82e3、CP3 327dfce/0a166bf、CP4 c51cb33、CP5 本次提交；`verification.md` 逐任务记录；`cargo test` 68、`npm test` 19、lint/build/audit 通过；真实窗口手动验证未做（I-004） | 阶段 5 |
 | S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性：无 CRITICAL，W2 已修、W1 用户确认保持拒绝并写入规格；回归：本机全部通过（`f236b81`：cargo 76、vitest 19）；审查 7 条：1–4 已修（`4ad2753`、`f236b81`），5 记为 I-005，6、7 已处理；QA 未做真实窗口验证（I-004） | 已完成 | 无 |
-| S6-6 | 6 交付 | 正式规格、变更说明、推送、PR、范围外问题 | vr-spec-sync、vr-git-workflow-and-versioning、vr-issue-capture | 进行中 | 正式规格已建（`.viberigor/specs/`）；推送到 `feat/r3-file-access-scope`（`37a0ad3`）；PR 由用户开 | PR #3 已开，CI 三平台通过（运行 48679011623）；范围外问题全部暂缓 |
+| S6-6 | 6 交付 | 正式规格、变更说明、推送、PR、范围外问题 | vr-spec-sync、vr-git-workflow-and-versioning、vr-issue-capture | 已完成 | 正式规格 `.viberigor/specs/` 已建；推送到 `feat/r3-file-access-scope`；PR #3（用户开）；CI 三平台通过（运行 48679011623，提交 37a0ad3）；范围外问题 I-002 至 I-005 全部暂缓；合并：未做（等用户） | 无 |
+| S6-7 | 7 沉淀与归档 | `knowledge.md`、归档 | vr-spec-archive | 已完成 | 归档到 `archive/2026-12-11-restrict-file-access-and-mask-secrets/`；tasks 10/10 已完成，正式规格与规格变更一致；`knowledge.md` 的“预防”前 4 条待用户审核后写入项目规则 | 无 |
 
 ### 事件历史
 
