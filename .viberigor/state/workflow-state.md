@@ -5,19 +5,20 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 5 I-001 已修复）
-- 分支：main
-- 当前阶段与步骤：R7 已归档（PR #1 已开，CI 三平台通过，等待合并）；下一个任务回到阶段 1。R1、R6 已完成；待做：R2（需确认 CodeBuddy 真实目录）、R3、R4、R5、R5b、R8；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
-- 当前需求及其目录：无；R7 已归档到 `.viberigor/changes/archive/2026-12-08-add-frontend-tests-and-ci/`
-- 本任务起点提交与最近一次提交：无任务；接入 67b1707；阶段 1 `7f818f7`；阶段 2 `3e823df`；阶段 3 `ef57170`；收尾提交见下
-- 阻塞与所需输入：(a) 安装 Visual Studio Build Tools（C++ 桌面开发组件）以提供 `link.exe`，之后才能跑 `cargo check` 和 `cargo test`，等用户同意；(b) 是否引入前端测试框架（会新增依赖）；(c) `architecture.md`、`domain-model.md` 的“待确认”问题；(d) `npm audit` 报告的 8 个漏洞是否单独处理
-- 决定（2026-12-06）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
-- 待办（未阻塞收尾，留给后续任务）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：等待用户给出下一个任务
+- 活跃执行段：无（执行段 6 R3 已归档）
+- 分支：main。PR #3 已于 2026-12-11 00:11 由用户合并（合并提交 087837a，只含到 37a0ad3）；之后推到 `feat/r3-file-access-scope` 的 6 个提交（407caa0 至 cea4e9a，含 I-004 修复）不在 main，需另开 PR，描述草稿 `.viberigor/changes/archive/2026-12-11-restrict-file-access-and-mask-secrets/pr-followup-description.md`
+- 当前阶段与步骤：R3 已归档（PR #3 已合并，main 上合并提交的 CI 三平台通过；R3 收尾文档与 I-004 修复待新 PR 合并；真实窗口手动验证未做）；下一个任务回到阶段 1。R1、R6、R7、R3 已完成；待做：R2（需确认 CodeBuddy 真实目录）、R4、R5、R5b、R8；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
+- 当前需求及其目录：无；R3 已归档到 `.viberigor/changes/archive/2026-12-11-restrict-file-access-and-mask-secrets/`，R7 在 `.viberigor/changes/archive/2026-12-08-add-frontend-tests-and-ci/`
+- 本任务起点提交与最近一次提交：无活跃任务；R3 起点 `4f8cea7`，最近一次见 `git log`
+- 阻塞与所需输入：无。待你处理：从 `feat/r3-file-access-scope` 开新 PR 到 main 并合并、本机手动验证 R3；范围外问题 I-002 至 I-005 暂缓
+- 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
+- 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
+- 下一动作：等待下一个任务（R3 的“预防”4 条已于 2026-12-11 写入项目规则）
+- 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
-- 验证边界：本机只能用读代码和 `npm run build` 验证；Rust 相关改动在外部设备验证前不算通过
-- 最后更新时间：2026-12-05
+- 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上可启动（I-004 已于 2026-12-11 修复）；本会话没有操作原生窗口的工具，窗口内操作需用户手动验证
+- 最后更新时间：2026-12-11
 
 ## 执行段 2
 
@@ -132,6 +133,7 @@
 - 类型：任务（R3 文件操作与敏感信息安全），等级 L3
 - 目标与范围：见 `changes/restrict-file-access-and-mask-secrets/proposal.md`
 - 开始时间：2026-12-09；任务起点提交 4f8cea7
+- 结束时间：2026-12-11
 
 ### 步骤表
 
@@ -141,7 +143,9 @@
 | S6-2 | 2 方案 | `design.md`，公共契约逐项确认 | vr-spec-propose | 已完成 | 用户确认 4 项契约与取舍（读文件返回结构、遮蔽标记、不新增依赖、应用内弹层） | 无 |
 | S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 已完成 | 提交 4f8cea7；用户确认 | 无 |
 | S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 已完成 | 任务起点提交 4f8cea7；CP1 85b6e10、CP2 f2e82e3、CP3 327dfce/0a166bf、CP4 c51cb33、CP5 本次提交；`verification.md` 逐任务记录；`cargo test` 68、`npm test` 19、lint/build/audit 通过；真实窗口手动验证未做（I-004） | 阶段 5 |
-| S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性：无 CRITICAL，W2 已修、W1 用户确认保持拒绝并写入规格；回归：本机全部通过（`f236b81`：cargo 76、vitest 19）；审查 7 条：1–4 已修（`4ad2753`、`f236b81`），5 记为 I-005，6、7 已处理；QA 未做真实窗口验证（I-004） | 已完成 | 阶段 6 |
+| S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性：无 CRITICAL，W2 已修、W1 用户确认保持拒绝并写入规格；回归：本机全部通过（`f236b81`：cargo 76、vitest 19）；审查 7 条：1–4 已修（`4ad2753`、`f236b81`），5 记为 I-005，6、7 已处理；QA 未做真实窗口验证（I-004） | 已完成 | 无 |
+| S6-6 | 6 交付 | 正式规格、变更说明、推送、PR、范围外问题 | vr-spec-sync、vr-git-workflow-and-versioning、vr-issue-capture | 已完成 | 正式规格 `.viberigor/specs/` 已建；推送到 `feat/r3-file-access-scope`；PR #3（用户开）；CI 三平台通过（运行 48679011623，提交 37a0ad3）；范围外问题 I-002 至 I-005 全部暂缓；合并：未做（等用户） | 无 |
+| S6-7 | 7 沉淀与归档 | `knowledge.md`、归档 | vr-spec-archive | 已完成 | 归档到 `archive/2026-12-11-restrict-file-access-and-mask-secrets/`；tasks 10/10 已完成，正式规格与规格变更一致；`knowledge.md` 的“预防”前 4 条经用户审核已写入项目规则 | 无 |
 
 ### 事件历史
 
@@ -149,6 +153,19 @@
 - `2026-12-09` `S6-4` 1.1：Windows 的 `canonicalize` 会按字面折叠不存在路径里的 `..`，与设计假设不同，结果仍是拒绝，测试改为接受两种错误文案；本机没有符号链接权限，3 个文件符号链接用例跳过，目录链接改用 junction 在本机真实运行。
 - `2026-12-09` `S6-4` 2.1：单独的键名 `key` 不算敏感（避免误伤快捷键配置），同步修改规格。
 - `2026-12-10` `S6-4` 5.1：`npm run tauri dev` 因 Vite 监听到被锁定的 Rust 构建产物（`EBUSY`）启动失败，记为 I-004；真实窗口验证未做。
+
+## 执行段 7
+
+- 类型：任务（Bug：I-004 Windows 上 `npm run tauri dev` 启动失败），等级 L1
+- 开始时间：2026-12-11；起点提交 6d176b0
+- 结束时间：2026-12-11
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S7-1 | 根因 | 确认 Vite 监听 `src-tauri/target` 下被锁定的 `.dll` | 主执行者（调试） | 已完成 | `vite.config.ts` 无 `server.watch.ignored`，Vite 默认监听整个项目根；错误路径即 `src-tauri/target/.../code_trail.dll`；对照 Tauri 官方 Vite 指南，模板在 `server.watch.ignored` 里忽略 `**/src-tauri/**` | 无 |
+| S7-2 | 修复与验证 | `vite.config.ts` 加 `watch.ignored`；实际启动 `npm run tauri dev` | 主执行者 | 已完成 | 修复后应用进程 `code-trail.exe` 运行数分钟无 `EBUSY`；`npm run lint` 0 问题、`npm test` 19 passed、`npm run build` 通过；本问题没有自动化回归测试（开发服务器配置，验证靠实际启动） | 无 |
 
 ## 安装结果
 
