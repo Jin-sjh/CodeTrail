@@ -22,6 +22,7 @@
 | 3.1 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；fixture 的 `grep -rc` 真实名字检查 | 39 passed，0 failed；clippy 7 个警告，与基线相同；5 个子 agent fixture 文件的 grep 计数都是 0 | 先加 5 个测试和 fixture（a1 带 `.meta.json`，a2 带 `.json`，a3 没有元信息）：4 个失败；`subagent_file_parses_as_its_own_session` 在实现前就通过，因为解析本身不依赖父链接。实现后全部通过。子 agent 会话的 `source_session_id` 取文件名主干（如 `agent-a1`），文件内记录的会话标识是父会话的，体现在 `observed_session_ids` 里 |
 | 3.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；运行后检查临时目录 | 42 passed，0 failed；clippy 7 个警告，与基线相同；测试通过后临时目录里没有残留的 `codetrail-trace-*` | 先加 3 个测试加空实现：2 个失败；`discover_on_a_missing_root_is_empty` 在空实现下就通过，属约束类测试。测试把 fixture 复制进系统临时目录下的唯一子目录，再放入 5 个不该被列出的文件（非 jsonl、层级不对、不在 `subagents` 下、不以 `agent-` 开头）。失败的那次运行留下 2 个临时目录，已手工删除 |
 | 3.3 | ① `cargo test … smoke_real_sessions -- --ignored --nocapture`（不设环境变量）；② 同一命令前加 `CODETRAIL_SMOKE=1`；③ `cargo test …`（全量）；④ 临时目录里的独立 Python 统计（只数数量）与 ② 背靠背对照 | ① 通过，没有任何输出；② 只输出以 `smoke:` 开头的数字行，汇总见下方“冒烟运行的数字”；③ 129 passed，0 failed，1 ignored（就是冒烟测试）；④ 文件数、各类动作数、跨文件重复的调用数、压缩摘要数、系统注入数全部一致，只有命令类动作差 1、总行数差 12，是两次运行之间本会话自己又写了几行 | 冒烟运行读取本机真实会话目录，是经确认的例外（design.md D10）。仓库里只记汇总数字，不含路径和内容 |
+| 4.1 | 脚本核对：`model.rs` 的每个公开类型名和常量名是否出现在 `domain-model.md`；`node .claude/skills/vr-onboard/scripts/manifest.mjs record .viberigor/README.md` | 14 个名字全部出现；README 的哈希已重新登记（输出 `recorded`） | 术语表新增“统一 Trace 模型（v2）”一节，写明“会话”“动作”“时间”与现有统计口径的区别。`.viberigor/README.md` 的索引加了 `trace-schema.md`（任务清单里没有列这个文件，是 1.4 留下的） |
 
 ### 冒烟运行的数字（任务 3.3，2026-12-11）
 

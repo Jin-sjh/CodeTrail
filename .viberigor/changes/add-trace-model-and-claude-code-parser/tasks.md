@@ -181,7 +181,7 @@
 
 ## 4. 收尾与集成检查（CP3）
 
-- [ ] 4.1 更新 `domain-model.md`
+- [x] 4.1 更新 `domain-model.md`
   - Files: `.viberigor/artifacts/project/architecture/domain-model.md`
   - Steps: 加入会话、轮次、动作、文件触达、来源、解析器版本、原始会话标识等术语，指向 `trace-schema.md`；与现有术语冲突的地方写明区别。
   - Verify: 文档里的术语与 `model.rs` 的类型名一一对应。
