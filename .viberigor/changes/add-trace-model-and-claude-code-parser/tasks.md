@@ -197,3 +197,26 @@
     - 验收 1 到 9 都有对应的测试名或命令输出。
   - No test needed: 汇总检查，不改行为。
   - Depends on: 3.3, 4.1
+
+## 5. 阶段 5 审查后的修复
+
+审查意见改变了解析行为，按流程先更新了规格变更和 design.md（D11），再照阶段 4 的循环执行。
+
+- [x] 5.1 非人工输入按文本块区分，空输入不开始轮次
+  - Files: `src-tauri/src/trace/claude_code.rs`、`specs/claude-code-ingest/spec.md`、`design.md`
+  - Steps: 先写会失败的测试；`UserInput::from_content` 去掉以非人工标记开头的文本块并记下标记；去掉后什么都不剩的记录只计数（空记录记在 `<empty>` 下），否则按剩下文本的开头区分命令和普通输入。
+  - Verify: `cargo test … trace::claude_code` 通过，覆盖规格新增的「提醒块与真实输入在同一条记录里」「没有内容的输入」，以及 `reminder_block_before_a_slash_command_still_gives_a_command_turn`、`image_only_input_starts_a_user_turn`；冒烟运行里计入系统提醒的记录数明显下降。
+  - Depends on: 2.2
+
+- [x] 5.2 没有标识的调用计数、结果归属的轮次、会话起止时间、BOM、诊断默认值
+  - Files: `src-tauri/src/trace/claude_code.rs`、`src-tauri/src/trace/model.rs`、`specs/claude-code-ingest/spec.md`
+  - Steps: 先写会失败的测试；加诊断 `actions_without_id`；结果的时间记到发起调用的轮次；所有没被跳过的记录都参与会话起止时间；去掉文件开头的 BOM；`Diagnostics` 加 `#[serde(default)]`。
+  - Verify: `cargo test … trace::` 通过，覆盖规格新增的「调用没有标识」，以及 `a_late_result_extends_the_turn_that_made_the_call`、`session_times_span_every_kept_record`、`a_utf8_bom_does_not_cost_the_first_record`、`reads_json_written_before_a_counter_was_added`、`text_next_to_a_tool_result_does_not_start_a_turn`。
+  - Depends on: 2.5
+
+- [x] 5.3 文档跟上：去重规则、计数范围、新字段
+  - Files: `.viberigor/artifacts/project/architecture/trace-schema.md`、`.viberigor/artifacts/project/architecture/domain-model.md`
+  - Steps: 改写“复制来的历史”的判断（子 agent 与父会话标识比较）；补 `actions_without_id`、`<empty>`、时间计数的范围、轮次结束时间的含义。
+  - Verify: 脚本核对 `model.rs` 的字段都在 `trace-schema.md` 里。
+  - No test needed: 文档。
+  - Depends on: 5.1, 5.2

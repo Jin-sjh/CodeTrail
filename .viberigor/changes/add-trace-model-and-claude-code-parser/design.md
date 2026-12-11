@@ -131,6 +131,7 @@ Diagnostics {
   actions_duplicate,                // 同一文件内 tool_use id 重复
   results_duplicate,                // 同一调用的第二条及以后的结果
   results_without_call,
+  actions_without_id,               // 没有调用标识的工具调用（D11）
   records_unknown_type: BTreeMap<String, u32>,
   records_ignored_type: u32,        // 已知、与对话无关的类型（含 system）
   records_meta: u32,                // isMeta 注入
@@ -160,10 +161,10 @@ Diagnostics {
 5. `user` 且 `isCompactSummary=true` → 开始 `compact_summary` 轮次（先于第 7 条判断）。
 6. `user` 且 `isMeta=true` → `records_meta`，跳过。
 7. `user` 且含 `tool_result` 块 → 回填结果（D4）。同一条记录里的文本块不开始新轮次（实测没有这种情况，规则只为确定性而定）。
-8. `user` 的"输入类"内容，按文本开头区分：
-   - `<command-name>` 或 `<command-message>` → 开始 `command` 轮次（用户输入的斜杠命令）。
-   - `<task-notification>`、`<system-reminder>`、`<local-command-stdout>`、`<local-command-caveat>`、`[Request interrupted` → 不开始轮次，按标记计入 `records_non_human_input`。
-   - 其余 → 开始 `user` 轮次。
+8. `user` 的输入类内容。先去掉以非人工标记开头的文本块，这些标记是 `<task-notification>`、`<system-reminder>`、`<local-command-stdout>`、`<local-command-caveat>`、`[Request interrupted`。然后：
+   - 什么都不剩（没有文本也没有图片）→ 不开始轮次，按第一个被去掉的标记计入 `records_non_human_input`；本来就是空的记在 `<empty>` 下。
+   - 剩下的文本以 `<command-name>` 或 `<command-message>` 开头 → 开始 `command` 轮次（用户输入的斜杠命令）。
+   - 其余 → 开始 `user` 轮次，用户文本里不含被去掉的块。
 9. `assistant` → 文本块追加到当前轮次的 `assistant_text`，`tool_use` 块产生动作。
 10. 第一个轮次开始之前出现的 assistant 内容，归入 `index=0`、`kind=implicit` 的轮次。
 
@@ -238,6 +239,21 @@ fixture 全部手写、虚构，例如路径用 `C:\work\demo` 和 `/home/demo/p
   - 标为 `#[ignore]`，另外要求环境变量 `CODETRAIL_SMOKE=1`，没有设置就直接返回。
   - 只打印汇总数字：文件数、两种状态各多少、各类动作数、诊断汇总、跨文件重复的 `record_id` 与 `call_id` 数量。不用 `assert_eq!` 去比较解析内容，不打印任何路径、`Debug` 输出或内容。
   - CI 里不运行。
+
+### D11 阶段 5 审查后的修订（2026-12-11）
+
+独立审查提出的意见经只读结构核查后，改了下面几处。它们都发生在任何数据落盘之前，`parser.version` 和 `schema_version` 仍是 1。
+
+- **非人工输入按文本块区分，不再按整条记录**（D3 第 8 条已改写）。原来看的是整条记录的文本开头。核查发现本机有 141 条输入记录，第一个文本块是系统提醒，后面才是用户真正的话，原实现把它们整条丢掉了。改后冒烟运行的用户轮次从 2515 变为 2666，计入“系统提醒”的记录从 146 变为 8。
+- **空的输入类记录不开始轮次**，计入 `records_non_human_input["<empty>"]`。真实数据里是 0 条，只为行为确定。
+- **没有调用标识的工具调用计入新的诊断 `actions_without_id`**，不再无声丢弃。真实数据里是 0 条。
+- **工具结果把结束时间记在发起调用的那一轮上**，不是当前轮。结果可能在下一轮开始之后才到。重复的结果和找不到调用的结果不影响任何轮次的时间。
+- **会话的起止时间看所有没被跳过的记录**，包括标题和未知类型的记录，与 D2 的字面一致；原实现漏掉了这两类。缺失和无效时间的计数仍只针对 `user` 和 `assistant` 记录。
+- **文件开头的 UTF-8 BOM 被去掉**，不再让第一条记录变成无效行。
+- **`Diagnostics` 读取时缺少的计数当作 0**，这样“新增诊断计数是兼容变更”对新旧两个方向都成立。
+- **跨文件去重规则里“复制来的历史”的判断改了**，见 `trace-schema.md`：子 agent 会话的记录带的是父会话的标识，要和 `parent.session_id` 比，不能和文件名比。只改文档，解析结果不变。
+
+没有采纳的意见及理由记在 `verification.md` 的“审查”表里。
 
 ## Compatibility
 

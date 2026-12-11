@@ -38,6 +38,9 @@ const NON_HUMAN_MARKERS: &[&str] = &[
     "[Request interrupted",
 ];
 
+/// 没有文本也没有图片的“输入类”记录，在 `records_non_human_input` 里记在这个名字下。
+const EMPTY_INPUT: &str = "<empty>";
+
 /// 已知、与对话无关的记录类型（2026-12-11 核查到的全部非对话类型）。
 /// 不在这里、也不是对话或标题的类型，按类型名计入 `records_unknown_type`。
 const IGNORED_TYPES: &[&str] = &[
@@ -134,10 +137,12 @@ pub fn parse_session_file(path: &Path, kind: &SessionKind) -> io::Result<TraceSe
         path.to_string_lossy().into_owned(),
         matches!(kind, SessionKind::Main),
     );
-    if bytes.is_empty() {
+    // 经过某些编辑器的文件开头会多一个 UTF-8 BOM，不去掉的话第一条记录解析不了
+    let content = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    if content.is_empty() {
         return Ok(parser.finish(kind, Some("empty")));
     }
-    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    let mut lines: Vec<&[u8]> = content.split(|byte| *byte == b'\n').collect();
     // 文件以换行结尾时，最后一段是空的，不算一行
     if lines.last().is_some_and(|last| last.is_empty()) {
         lines.pop();
@@ -156,10 +161,13 @@ struct RecordContext {
     at_ms: Option<i64>,
 }
 
-/// “输入类”记录的内容：文本和图片数。
+/// “输入类”记录的内容：去掉非人工文本块之后的文本，和图片数。
+#[derive(Default)]
 struct UserInput {
     text: Option<String>,
     image_count: u32,
+    /// 被去掉的第一个非人工文本块的标记；没有去掉任何块时为空
+    non_human_marker: Option<&'static str>,
 }
 
 struct Parser {
@@ -270,6 +278,12 @@ impl Parser {
             self.agent_id = non_empty_field(&record, "agentId");
         }
 
+        // 会话的起止时间看所有没被跳过的记录，不限于对话记录
+        let timestamp = parse_timestamp_ms(record.get("timestamp"));
+        if let TimestampParse::Valid(ms) = timestamp {
+            self.observe_time(ms);
+        }
+
         // 4. 标题、已知的非对话类型、不认识的类型
         if !is_conversation {
             if record_type == "custom-title" {
@@ -278,9 +292,6 @@ impl Parser {
                 }
             } else if IGNORED_TYPES.contains(&record_type) {
                 self.session.diagnostics.records_ignored_type += 1;
-                if let TimestampParse::Valid(ms) = parse_timestamp_ms(record.get("timestamp")) {
-                    self.observe_time(ms);
-                }
             } else {
                 let name = if record_type.is_empty() { "<none>" } else { record_type };
                 *self
@@ -293,9 +304,9 @@ impl Parser {
             return;
         }
 
-        let timestamp = parse_timestamp_ms(record.get("timestamp"));
+        // 缺失和无效的时间只对对话记录计数：标题等记录本来就没有时间
         match timestamp {
-            TimestampParse::Valid(ms) => self.observe_time(ms),
+            TimestampParse::Valid(_) => {}
             TimestampParse::Missing => self.session.diagnostics.timestamps_missing += 1,
             TimestampParse::Invalid => self.session.diagnostics.timestamps_invalid += 1,
         }
@@ -342,24 +353,28 @@ impl Parser {
             for result in results {
                 self.backfill_result(context, result);
             }
-            self.extend_turn(context);
             return;
         }
-        // 8. 输入类内容，按文本开头区分
+        // 8. 输入类内容。非人工的文本块已经在 from_content 里去掉了：
+        //    去掉之后什么都不剩，整条记录就不是人工输入，只计数；否则按剩下文本的开头区分命令和普通输入
         let input = UserInput::from_content(content);
-        let head = input.text.as_deref().unwrap_or("").trim_start();
-        if COMMAND_MARKERS.iter().any(|marker| head.starts_with(marker)) {
-            self.start_turn(TurnKind::Command, context, input);
-        } else if let Some(marker) = NON_HUMAN_MARKERS.iter().find(|marker| head.starts_with(**marker)) {
+        if input.text.is_none() && input.image_count == 0 {
+            let marker = input.non_human_marker.unwrap_or(EMPTY_INPUT);
             *self
                 .session
                 .diagnostics
                 .records_non_human_input
                 .entry(marker.to_string())
                 .or_insert(0) += 1;
-        } else {
-            self.start_turn(TurnKind::User, context, input);
+            return;
         }
+        let head = input.text.as_deref().unwrap_or("").trim_start();
+        let kind = if COMMAND_MARKERS.iter().any(|marker| head.starts_with(marker)) {
+            TurnKind::Command
+        } else {
+            TurnKind::User
+        };
+        self.start_turn(kind, context, input);
     }
 
     fn assistant_record(&mut self, context: &RecordContext, message: Option<&Value>, content: Option<&Value>) {
@@ -371,7 +386,7 @@ impl Parser {
         }
         // 10. 第一个轮次之前的助手内容归入隐式轮次
         if self.session.turns.is_empty() {
-            self.push_turn(TurnKind::Implicit, None, None, context, UserInput { text: None, image_count: 0 });
+            self.push_turn(TurnKind::Implicit, None, None, context, UserInput::default());
         }
         // 9. 文本并入当前轮次，工具调用产生动作
         for block in blocks(content) {
@@ -438,7 +453,10 @@ impl Parser {
     }
 
     fn action(&mut self, context: &RecordContext, block: &Map<String, Value>) {
-        let Some(call_id) = str_field(block, "id") else { return };
+        let Some(call_id) = str_field(block, "id") else {
+            self.session.diagnostics.actions_without_id += 1;
+            return;
+        };
         if self.actions_by_call.contains_key(call_id) {
             self.session.diagnostics.actions_duplicate += 1;
             return;
@@ -486,30 +504,50 @@ impl Parser {
         action.output_has_non_text = has_non_text;
         action.is_error = result.get("is_error").and_then(Value::as_bool);
         action.completed_at_ms = context.at_ms;
+        // 结果属于发起调用的那一轮。它可能晚到，那时当前轮次已经是别的轮次了
+        if let Some(ms) = context.at_ms {
+            let turn = &mut self.session.turns[turn_index];
+            turn.ended_at_ms = Some(turn.ended_at_ms.map_or(ms, |ended| ended.max(ms)));
+        }
     }
 }
 
 impl UserInput {
     /// 内容是字符串，或由文本块和图片块组成的数组。文本块按顺序用换行连接。
+    ///
+    /// 以非人工标记开头的文本块不算用户输入，不进文本：Claude Code 会把系统提醒
+    /// 作为单独的文本块放在用户真正的话前面（2026-12-11 核查到 141 条这样的记录）。
     fn from_content(content: Option<&Value>) -> Self {
-        if let Some(Value::String(text)) = content {
-            return UserInput {
-                text: Some(text.clone()).filter(|t| !t.is_empty()),
-                image_count: 0,
-            };
-        }
         let mut texts: Vec<&str> = Vec::new();
-        let mut image_count = 0;
-        for block in blocks(content) {
-            match str_field(block, "type") {
-                Some("text") => texts.extend(str_field(block, "text")),
-                Some("image") => image_count += 1,
-                _ => {}
+        let mut input = UserInput::default();
+        match content {
+            Some(Value::String(text)) => input.take_text(text, &mut texts),
+            _ => {
+                for block in blocks(content) {
+                    match str_field(block, "type") {
+                        Some("text") => {
+                            if let Some(text) = str_field(block, "text") {
+                                input.take_text(text, &mut texts);
+                            }
+                        }
+                        Some("image") => input.image_count += 1,
+                        _ => {}
+                    }
+                }
             }
         }
-        UserInput {
-            text: Some(texts.join("\n")).filter(|t| !t.is_empty()),
-            image_count,
+        input.text = Some(texts.join("\n")).filter(|joined| !joined.trim().is_empty());
+        input
+    }
+
+    /// 收下一段文本；以非人工标记开头的记下标记后丢弃。
+    fn take_text<'a>(&mut self, text: &'a str, texts: &mut Vec<&'a str>) {
+        let head = text.trim_start();
+        match NON_HUMAN_MARKERS.iter().copied().find(|marker| head.starts_with(marker)) {
+            Some(marker) => {
+                self.non_human_marker.get_or_insert(marker);
+            }
+            None => texts.push(text),
         }
     }
 }
@@ -1025,8 +1063,8 @@ mod tests {
                 (at(11), at(21)),
                 (at(22), at(22)),
                 (at(24), at(24)),
-                // 最后两条助手记录没有可用的时间，结束时间停在之前那条结果记录上
-                (at(25), at(35)),
+                // 之后那两条结果（一条重复、一条找不到调用）不属于这一轮，最后两条助手记录又没有可用的时间
+                (at(25), at(33)),
                 (at(38), at(38)),
             ]
         );
@@ -1155,6 +1193,223 @@ mod tests {
         );
         assert_eq!(session.turns.len(), 1);
         assert_eq!(session.turns[0].assistant_text.as_deref(), Some("没有发现拼写问题。"));
+        // 规格 trace-model「来源未提供分支与成败」的前半句：这个文件的记录都没有分支
+        assert_eq!(session.git_branch, None);
+    }
+
+    /// 把几行虚构的记录写进临时文件再解析，给边界情况用。
+    fn parse_lines(name: &str, lines: &[&str]) -> TraceSession {
+        parse_bytes(name, lines.join("\n").as_bytes())
+    }
+
+    fn parse_bytes(name: &str, content: &[u8]) -> TraceSession {
+        let directory = std::env::temp_dir().join(format!("codetrail-trace-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("edge-session.jsonl");
+        std::fs::write(&path, content).unwrap();
+        let session = parse_session_file(&path, &SessionKind::Main);
+        std::fs::remove_dir_all(&directory).unwrap();
+        session.unwrap()
+    }
+
+    const USER_ASKS: &str = r#"{"type":"user","uuid":"u1","sessionId":"edge-session","timestamp":"2026-03-01T10:00:02.000Z","message":{"role":"user","content":"第一个问题"}}"#;
+    const ASSISTANT_CALLS: &str = r#"{"type":"assistant","uuid":"a1","sessionId":"edge-session","timestamp":"2026-03-01T10:00:03.000Z","message":{"role":"assistant","model":"claude-demo-1","content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"sleep 30"}}]}}"#;
+
+    // 规格「提醒块与真实输入在同一条记录里」
+    #[test]
+    fn reminder_block_before_real_input_is_dropped_but_the_input_kept() {
+        let session = parse_lines(
+            "mixed-input",
+            &[
+                r#"{"type":"user","uuid":"u1","sessionId":"edge-session","timestamp":"2026-03-01T10:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>附带的提醒</system-reminder>"},{"type":"text","text":"真正的问题"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#,
+                r#"{"type":"assistant","uuid":"a1","sessionId":"edge-session","timestamp":"2026-03-01T10:00:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"回答"}]}}"#,
+            ],
+        );
+        assert_eq!(session.turns.len(), 1);
+        let turn = &session.turns[0];
+        assert_eq!(turn.kind, TurnKind::User);
+        assert_eq!(turn.user_text.as_deref(), Some("真正的问题"), "提醒块不进用户文本");
+        assert_eq!(turn.image_count, 1);
+        assert_eq!(turn.assistant_text.as_deref(), Some("回答"));
+        assert!(session.diagnostics.records_non_human_input.is_empty(), "这条记录是真实输入，不计入非人工输入");
+    }
+
+    #[test]
+    fn reminder_block_before_a_slash_command_still_gives_a_command_turn() {
+        let session = parse_lines(
+            "mixed-command",
+            &[r#"{"type":"user","uuid":"u1","sessionId":"edge-session","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>附带的提醒</system-reminder>"},{"type":"text","text":"<command-name>/clear</command-name>"}]}}"#],
+        );
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.turns[0].kind, TurnKind::Command);
+        assert_eq!(session.turns[0].user_text.as_deref(), Some("<command-name>/clear</command-name>"));
+    }
+
+    #[test]
+    fn image_only_input_starts_a_user_turn() {
+        let session = parse_lines(
+            "image-only",
+            &[r#"{"type":"user","uuid":"u1","sessionId":"edge-session","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#],
+        );
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.turns[0].kind, TurnKind::User);
+        assert_eq!(session.turns[0].user_text, None);
+        assert_eq!(session.turns[0].image_count, 1);
+    }
+
+    // 规格「没有内容的输入」
+    #[test]
+    fn empty_input_records_do_not_start_a_turn() {
+        let session = parse_lines(
+            "empty-input",
+            &[
+                USER_ASKS,
+                r#"{"type":"user","uuid":"u2","sessionId":"edge-session","message":{"role":"user","content":[]}}"#,
+                r#"{"type":"user","uuid":"u3","sessionId":"edge-session","message":{"role":"user","content":""}}"#,
+                r#"{"type":"user","uuid":"u4","sessionId":"edge-session"}"#,
+                r#"{"type":"user","uuid":"u5","sessionId":"edge-session","message":{"role":"user","content":[{"type":"text","text":"   "}]}}"#,
+            ],
+        );
+        assert_eq!(session.turns.len(), 1, "只有第一条是真正的输入");
+        assert_eq!(session.diagnostics.records_non_human_input, counts(&[("<empty>", 4)]));
+    }
+
+    // design.md D3 第 7 条：同一条记录里有工具结果时，文本块不开始轮次
+    #[test]
+    fn text_next_to_a_tool_result_does_not_start_a_turn() {
+        let session = parse_lines(
+            "result-with-text",
+            &[
+                USER_ASKS,
+                ASSISTANT_CALLS,
+                r#"{"type":"user","uuid":"u2","sessionId":"edge-session","timestamp":"2026-03-01T10:00:04.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"完成"},{"type":"text","text":"顺带的一句话"}]}}"#,
+            ],
+        );
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.turns[0].user_text.as_deref(), Some("第一个问题"));
+        assert_eq!(session.turns[0].actions[0].output.as_deref(), Some("完成"));
+    }
+
+    // 结果晚到：它属于发起调用的那一轮，不属于当前轮
+    #[test]
+    fn a_late_result_extends_the_turn_that_made_the_call() {
+        let session = parse_lines(
+            "late-result",
+            &[
+                USER_ASKS,
+                ASSISTANT_CALLS,
+                r#"{"type":"user","uuid":"u2","sessionId":"edge-session","timestamp":"2026-03-01T10:00:10.000Z","message":{"role":"user","content":"第二个问题"}}"#,
+                r#"{"type":"user","uuid":"u3","sessionId":"edge-session","timestamp":"2026-03-01T10:00:20.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"完成"}]}}"#,
+            ],
+        );
+        assert_eq!(session.turns.len(), 2);
+        assert_eq!(session.turns[0].actions[0].completed_at_ms, at(20));
+        assert_eq!((session.turns[0].started_at_ms, session.turns[0].ended_at_ms), (at(2), at(20)));
+        assert_eq!((session.turns[1].started_at_ms, session.turns[1].ended_at_ms), (at(10), at(10)));
+    }
+
+    #[test]
+    fn a_tool_call_without_an_id_is_counted() {
+        let session = parse_lines(
+            "call-without-id",
+            &[
+                USER_ASKS,
+                r#"{"type":"assistant","uuid":"a1","sessionId":"edge-session","message":{"role":"assistant","content":[{"type":"tool_use","name":"Write","input":{"file_path":"/home/demo/x.txt"}},{"type":"tool_use","id":7,"name":"Read","input":{}}]}}"#,
+            ],
+        );
+        assert!(session.turns[0].actions.is_empty(), "没有调用标识就没有全局身份，不产生动作");
+        assert_eq!(session.diagnostics.actions_without_id, 2);
+    }
+
+    #[test]
+    fn session_times_span_every_kept_record() {
+        let session = parse_lines(
+            "session-times",
+            &[
+                r#"{"type":"future-record","timestamp":"2026-03-01T09:59:50.000Z"}"#,
+                USER_ASKS,
+                r#"{"type":"custom-title","customTitle":"演示","timestamp":"2026-03-01T10:00:40.000Z"}"#,
+            ],
+        );
+        assert_eq!(session.started_at_ms, at(-10));
+        assert_eq!(session.ended_at_ms, at(40));
+        // 缺失和无效只对对话记录计数；这里三条记录的时间都有效
+        assert_eq!(session.diagnostics.timestamps_missing, 0);
+
+        let unknown_only = parse_lines(
+            "session-times-degraded",
+            &[r#"{"type":"future-record","timestamp":"2026-03-01T10:00:05.000Z"}"#],
+        );
+        assert_eq!(
+            unknown_only.status,
+            ParseStatus::MetadataOnly { reason: "no_conversation_records".to_string() }
+        );
+        assert_eq!(unknown_only.started_at_ms, at(5), "降级时时间能取到就填");
+    }
+
+    #[test]
+    fn a_utf8_bom_does_not_cost_the_first_record() {
+        let mut content = vec![0xEF, 0xBB, 0xBF];
+        content.extend_from_slice(USER_ASKS.as_bytes());
+        let session = parse_bytes("bom", &content);
+        assert_eq!(session.diagnostics.lines_invalid_json, 0);
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.turns[0].kind, TurnKind::User);
+
+        let only_bom = parse_bytes("bom-only", &[0xEF, 0xBB, 0xBF]);
+        assert_eq!(only_bom.status, ParseStatus::MetadataOnly { reason: "empty".to_string() });
+    }
+
+    /// Windows 上 Git 可能把 fixture 检出成 CRLF，真实文件也可能如此：结果不应因此改变。
+    #[test]
+    fn crlf_line_endings_parse_the_same() {
+        let source = fixture("main/demo-session-0001.jsonl");
+        let text = String::from_utf8(std::fs::read(&source).unwrap()).unwrap();
+        let unix = text.replace("\r\n", "\n");
+        let windows = unix.replace('\n', "\r\n");
+        let directory = std::env::temp_dir().join(format!("codetrail-trace-crlf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let mut sessions = Vec::new();
+        for (name, content) in [("unix", &unix), ("windows", &windows)] {
+            let path = directory.join(name).join("demo-session-0001.jsonl");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            let mut session = parse_session_file(&path, &SessionKind::Main).unwrap();
+            // 两份文件只有路径不同，比较前抹掉
+            session.source_ref.path.clear();
+            for turn in &mut session.turns {
+                turn.source_ref.path.clear();
+                for action in &mut turn.actions {
+                    action.source_ref.path.clear();
+                }
+            }
+            sessions.push(session);
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(sessions[0].turns.len(), 7);
+        assert_eq!(sessions[0].diagnostics.lines_total, 47);
+        assert_eq!(sessions[0], sessions[1]);
+    }
+
+    #[test]
+    fn subagent_meta_that_is_not_an_object_is_ignored() {
+        let directory = std::env::temp_dir().join(format!("codetrail-trace-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let meta_path = directory.join("agent-a3.meta.json");
+        // 合法的 JSON，但不是对象
+        std::fs::write(&meta_path, "[]").unwrap();
+        let kind = SessionKind::Subagent {
+            parent_session_id: "demo-session-0001".to_string(),
+            meta_path: Some(meta_path),
+        };
+        let session = parse_session_file(&fixture(SUBAGENTS).join("agent-a3.jsonl"), &kind).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let parent = session.parent.unwrap();
+        assert_eq!(parent.tool_call_id, None);
+        assert_eq!(parent.agent_type, None);
+        assert_eq!(parent.agent_id.as_deref(), Some("a3"));
     }
 
     #[test]
@@ -1347,6 +1602,7 @@ mod tests {
             total.actions_duplicate += d.actions_duplicate;
             total.results_duplicate += d.results_duplicate;
             total.results_without_call += d.results_without_call;
+            total.actions_without_id += d.actions_without_id;
             total.records_ignored_type += d.records_ignored_type;
             total.records_meta += d.records_meta;
             total.records_sidechain_in_main += d.records_sidechain_in_main;
@@ -1388,13 +1644,14 @@ mod tests {
             repeats(&call_ids)
         );
         println!(
-            "smoke: diag lines_total={} lines_invalid_json={} records_duplicate={} actions_duplicate={} results_duplicate={} results_without_call={}",
+            "smoke: diag lines_total={} lines_invalid_json={} records_duplicate={} actions_duplicate={} results_duplicate={} results_without_call={} actions_without_id={}",
             total.lines_total,
             total.lines_invalid_json,
             total.records_duplicate,
             total.actions_duplicate,
             total.results_duplicate,
-            total.results_without_call
+            total.results_without_call,
+            total.actions_without_id
         );
         println!(
             "smoke: diag records_ignored_type={} records_meta={} records_sidechain_in_main={} timestamps_missing={} timestamps_invalid={}",

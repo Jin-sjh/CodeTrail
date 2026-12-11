@@ -175,7 +175,9 @@ pub enum FileAccess {
 }
 
 /// 解析过程中的计数。每一项的含义见 design.md D3、D4。
+/// 读取时缺少的计数当作 0，所以以后新增计数不影响读取旧版本写出的 JSON。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Diagnostics {
     pub lines_total: u32,
     pub lines_invalid_json: u32,
@@ -186,6 +188,8 @@ pub struct Diagnostics {
     /// 同一调用的第二条及以后的结果
     pub results_duplicate: u32,
     pub results_without_call: u32,
+    /// 没有调用标识的工具调用。它没有全局身份，不产生动作
+    pub actions_without_id: u32,
     pub records_unknown_type: BTreeMap<String, u32>,
     /// 已知、与对话无关的记录类型
     pub records_ignored_type: u32,
@@ -328,6 +332,16 @@ mod tests {
         let text = serde_json::to_string(&session).unwrap();
         let back: TraceSession = serde_json::from_str(&text).unwrap();
         assert_eq!(back, session);
+    }
+
+    #[test]
+    fn reads_json_written_before_a_counter_was_added() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        let diagnostics = value["diagnostics"].as_object_mut().unwrap();
+        assert!(diagnostics.remove("actions_without_id").is_some());
+        assert!(diagnostics.remove("records_non_human_input").is_some());
+        let session: TraceSession = serde_json::from_value(value).expect("缺少的计数应当读成 0");
+        assert_eq!(session.diagnostics, Diagnostics::default());
     }
 
     // 规格 trace-model「读取较新版本写出的 JSON」
