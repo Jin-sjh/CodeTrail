@@ -27,8 +27,10 @@ import {
   User,
   Search,
   Download,
+  Eye,
+  ShieldAlert,
 } from 'lucide-react'
-import type { ToolInfo, ProjectToolData, ProjectDataItem, FileInfo, ActivityLog, ConversationMessage } from '../types'
+import type { ToolInfo, ProjectToolData, ProjectDataItem, FileInfo, FileContent, ActivityLog, ConversationMessage } from '../types'
 import { invoke } from '../utils/tauri'
 
 type ViewMode = 'overview' | 'activity' | 'project-detail' | 'file-browser' | 'file-content' | 'conversation-files' | 'log-detail'
@@ -55,6 +57,9 @@ export default function Tools() {
   const [originalContent, setOriginalContent] = useState<string | null>(null)
   const [isEditing, setIsEditing] = useState(false)
   const [saving, setSaving] = useState(false)
+  // 被遮蔽的疑似密钥处数；大于 0 时禁止编辑，避免把遮蔽标记写回磁盘
+  const [maskedCount, setMaskedCount] = useState(0)
+  const [confirmingSave, setConfirmingSave] = useState(false)
   const [dirFiles, setDirFiles] = useState<FileInfo[]>([])
   const [dirLoading, setDirLoading] = useState(false)
   const [dirPath, setDirPath] = useState<string | null>(null)
@@ -284,15 +289,17 @@ export default function Tools() {
     setDirLoading(false)
   }
 
-  const handleViewFile = async (path: string) => {
+  const handleViewFile = async (path: string, reveal = false) => {
     setCurrentFilePath(path)
     setFileContent(null)
     setOriginalContent(null)
     setIsEditing(false)
+    setMaskedCount(0)
     try {
-      const content = await invoke('read_file_content', { path }) as string
-      setFileContent(content)
-      setOriginalContent(content)
+      const result = await invoke('read_file_content', { path, reveal }) as FileContent
+      setFileContent(result.content)
+      setOriginalContent(result.content)
+      setMaskedCount(result.masked_count)
       setViewMode('file-content')
     } catch (e) {
       const msg = typeof e === 'string' ? e : String(e)
@@ -319,15 +326,30 @@ export default function Tools() {
     setSaving(false)
   }, [currentFilePath, fileContent])
 
-  // 键盘快捷键。必须放在 handleSaveFile 之后并把它列入依赖：
-  // handleSaveFile 每次渲染都会读取最新的 fileContent，监听器不重新注册就会保存过期内容
+  // 保存前的二次确认：按钮与 Ctrl/Cmd+S 都走这里，确认后才调用 handleSaveFile
+  const requestSave = useCallback(() => {
+    if (!currentFilePath || fileContent === null) return
+    setConfirmingSave(true)
+  }, [currentFilePath, fileContent])
+
+  const confirmSave = () => {
+    setConfirmingSave(false)
+    handleSaveFile()
+  }
+
+  // 键盘快捷键。必须放在 handleSaveFile、requestSave 之后并把它列入依赖：
+  // 它们读取最新的 fileContent，监听器不重新注册就会保存过期内容（I-001）
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Cmd+S 或 Ctrl+S 保存
+      if (e.key === 'Escape' && confirmingSave) {
+        setConfirmingSave(false)
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault()
         if (isEditing && hasUnsavedChanges && currentFilePath) {
-          handleSaveFile()
+          requestSave()
         } else if (!isEditing) {
           // 如果不在编辑模式，显示提示
           alert('请先点击"编辑"按钮进入编辑模式')
@@ -336,7 +358,7 @@ export default function Tools() {
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isEditing, hasUnsavedChanges, currentFilePath, handleSaveFile])
+  }, [isEditing, hasUnsavedChanges, currentFilePath, requestSave, confirmingSave])
 
   const handleDiscardEdit = () => {
     if (originalContent !== null) {
@@ -543,6 +565,8 @@ export default function Tools() {
                 setFileContent(null)
                 setOriginalContent(null)
                 setIsEditing(false)
+                setMaskedCount(0)
+                setConfirmingSave(false)
               }}
               className="p-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-dark-400 hover:text-dark-100 transition-colors"
             >
@@ -564,7 +588,7 @@ export default function Tools() {
                   <X size={12} /> 取消
                 </button>
                 <button
-                  onClick={handleSaveFile}
+                  onClick={requestSave}
                   disabled={saving || !hasUnsavedChanges}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs rounded-lg transition-colors"
                 >
@@ -579,7 +603,9 @@ export default function Tools() {
                 </button>
                 <button
                   onClick={() => setIsEditing(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded-lg transition-colors"
+                  disabled={maskedCount > 0}
+                  title={maskedCount > 0 ? '内容含已遮蔽的密钥，先点“显示密钥”才能编辑' : undefined}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-blue-600 text-white text-xs rounded-lg transition-colors"
                 >
                   <Edit3 size={12} /> 编辑
                 </button>
@@ -587,6 +613,49 @@ export default function Tools() {
             )}
           </div>
         </div>
+        {maskedCount > 0 && !isEditing && (
+          <div className="mb-3 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-amber-500/20 bg-amber-500/5">
+            <div className="flex items-center gap-2 text-xs text-amber-300">
+              <ShieldAlert size={14} />
+              <span>已遮蔽 {maskedCount} 处疑似密钥。要编辑请先点“显示密钥”。</span>
+            </div>
+            <button
+              onClick={() => handleViewFile(currentFilePath, true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-200 text-xs rounded-lg transition-colors"
+            >
+              <Eye size={12} /> 显示密钥
+            </button>
+          </div>
+        )}
+        {confirmingSave && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="confirm-save-title"
+              className="w-full max-w-lg mx-4 p-5 rounded-xl border border-dark-700 bg-dark-900 shadow-xl"
+            >
+              <h3 id="confirm-save-title" className="text-sm font-medium text-dark-100 mb-2">确认写入文件</h3>
+              <p className="text-xs text-dark-400 mb-1">将写入：</p>
+              <code className="block text-xs text-dark-200 font-mono break-all px-3 py-2 mb-4 rounded-lg bg-dark-800">{currentFilePath}</code>
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setConfirmingSave(false)}
+                  className="px-3 py-1.5 bg-dark-800 hover:bg-dark-700 text-dark-300 text-xs rounded-lg transition-colors"
+                >
+                  取消
+                </button>
+                <button
+                  autoFocus
+                  onClick={confirmSave}
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded-lg transition-colors"
+                >
+                  确认保存
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
           <div className="px-4 py-2 border-b border-dark-800 bg-dark-900/50 flex items-center justify-between">
             <code className="text-[10px] text-dark-500 font-mono truncate">{currentFilePath}</code>

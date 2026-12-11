@@ -127,6 +127,29 @@
 - `2026-12-08` `S5-1`：第一次运行测试，“编辑”按钮的查询 `/编辑/` 同时匹配“在编辑器中打开”，报多个匹配；改为精确名称 `'编辑'`。
 - `2026-12-08` `S5-2`：只把依赖加到 effect 里会因为 `handleSaveFile` 在其后声明而在渲染时报错（暂时性死区），且 Lint 提示函数每次渲染都变；所以移动 effect 并用 `useCallback`。
 
+## 执行段 6
+
+- 类型：任务（R3 文件操作与敏感信息安全），等级 L3
+- 目标与范围：见 `changes/restrict-file-access-and-mask-secrets/proposal.md`
+- 开始时间：2026-12-09；任务起点提交 4f8cea7
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S6-1 | 1 需求 | `proposal.md` | vr-spec-propose | 已完成 | 用户确认范围、验收和 5 条假设 | 无 |
+| S6-2 | 2 方案 | `design.md`，公共契约逐项确认 | vr-spec-propose | 已完成 | 用户确认 4 项契约与取舍（读文件返回结构、遮蔽标记、不新增依赖、应用内弹层） | 无 |
+| S6-3 | 3 规格与任务 | `specs/`（file-access-scope、secret-masking）、`tasks.md` | vr-spec-propose、vr-planning-and-task-breakdown | 已完成 | 提交 4f8cea7；用户确认 | 无 |
+| S6-4 | 4 开发 | 9 个任务加集成检查，5 个检查点 | 主执行者 | 已完成 | 任务起点提交 4f8cea7；CP1 85b6e10、CP2 f2e82e3、CP3 327dfce/0a166bf、CP4 c51cb33、CP5 本次提交；`verification.md` 逐任务记录；`cargo test` 68、`npm test` 19、lint/build/audit 通过；真实窗口手动验证未做（I-004） | 阶段 5 |
+| S6-5 | 5 回归与审查 | 规格一致性、六类回归、审查（范围 4f8cea7..HEAD） | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性：无 CRITICAL，W2 已修、W1 用户确认保持拒绝并写入规格；回归：本机全部通过（`f236b81`：cargo 76、vitest 19）；审查 7 条：1–4 已修（`4ad2753`、`f236b81`），5 记为 I-005，6、7 已处理；QA 未做真实窗口验证（I-004） | 已完成 | 阶段 6 |
+
+### 事件历史
+
+- `2026-12-09` `S6-4`：一次 shell 命令里的 `$(...)` 触发 Git Bash 的 fork 失败（`CreateProcessW failed, errno 13`），规格与任务的提交已完成、后续步骤没执行；改为分步重做。
+- `2026-12-09` `S6-4` 1.1：Windows 的 `canonicalize` 会按字面折叠不存在路径里的 `..`，与设计假设不同，结果仍是拒绝，测试改为接受两种错误文案；本机没有符号链接权限，3 个文件符号链接用例跳过，目录链接改用 junction 在本机真实运行。
+- `2026-12-09` `S6-4` 2.1：单独的键名 `key` 不算敏感（避免误伤快捷键配置），同步修改规格。
+- `2026-12-10` `S6-4` 5.1：`npm run tauri dev` 因 Vite 监听到被锁定的 Rust 构建产物（`EBUSY`）启动失败，记为 I-004；真实窗口验证未做。
+
 ## 安装结果
 
 | Skill | 结果（已安装／缺失） | 是否已实测（Agent 在会话里按名称加载过并照它执行过） | 备注 |

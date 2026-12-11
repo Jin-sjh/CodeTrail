@@ -10,6 +10,7 @@
 - 后端返回值的 TypeScript 类型写在 `src/types.ts`，字段名与 Rust 结构体的 serde 字段一致，保持 `snake_case`（如 `tool_name`、`item_count`）。
 - 传给 `invoke` 的参数对象用 `camelCase`（如 `{ toolName, limit }`、`{ conversationId }`），对应 Rust 命令里的 `snake_case` 参数，现有调用都是这样。
 - 新增或修改命令参数、返回结构时，同时读 [Tauri 后端规则](tauri-backend.md)，两边在同一个任务里改完。
+- `read_file_content` 返回 `FileContent`（`content`、`masked_count`），默认遮蔽密钥；有遮蔽时禁止编辑，只有用户点“显示密钥”才传 `reveal: true`。工具页的写入一律经过确认弹层（`requestSave` → “确认保存” → `handleSaveFile`），不要绕过弹层直接保存。
 
 ## 代码约定
 

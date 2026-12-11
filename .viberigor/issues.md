@@ -38,3 +38,27 @@
 - 复现：`npm ls react @types/react`。升级后类型检查是否通过：未核实。
 - 影响：类型与运行时行为可能不符（React 19 的类型有变化），目前 `tsc -b` 仍通过，没有已知故障。
 - 范围外的原因：R6 只声明依赖，不改类型包；升级可能需要同时修正类型错误。
+
+## I-004 开发环境：`npm run tauri dev` 在 Windows 上启动失败，Vite 的文件监听碰到被锁定的 Rust 构建产物
+
+- 状态：待提交
+- 严重程度：中
+- 发现于：2026-12-10，restrict-file-access-and-mask-secrets（R3），阶段 4 的 CP5 手动验证，提交 c51cb33
+- 位置：`vite.config.ts` 的 `server`（没有 `watch.ignored`）；`src-tauri/target/`
+- 现象：运行 `npm run tauri dev`，Vite 启动后 Tauri 开始 `cargo run`；Vite 的监听器同时监听到 `src-tauri/target/debug/build/code-trail/<hash>/out/code_trail.dll`，报 `Error: EBUSY: resource busy or locked, watch ...` 后退出，Tauri 随即报 `The "beforeDevCommand" terminated with a non-zero status code`，应用窗口没有出现。事先单独 `cargo build` 再启动也同样失败。cargo 同时提示 `output filename collision at ...\code_trail.pdb`（lib 与 bin 目标同名），可能是每次都重新链接的原因，未核实。
+- 预期：`npm run tauri dev` 能启动开发窗口；Tauri 官方模板通常在 Vite 配置里忽略 `src-tauri` 目录的监听（未对照官方文档核实）。
+- 复现：Windows 本机，`npm run tauri dev`。
+- 影响：Windows 上无法用开发模式运行桌面应用，涉及前后端契约的改动只能靠自动测试，无法在真实窗口里手动验证。macOS 与 Linux 是否受影响：未核实。
+- 范围外的原因：R3 只改文件命令的范围、遮蔽和工具页的读写流程，不涉及开发服务器配置；不修它 R3 的自动验收也能通过。
+
+## I-005 工具页：文件读取失败后仍可编辑，保存会用占位文字覆盖真实文件
+
+- 状态：待提交
+- 严重程度：中
+- 发现于：2026-12-10，restrict-file-access-and-mask-secrets（R3），阶段 5 独立审查，提交 954d8de
+- 位置：`src/pages/Tools.tsx` 的 `handleViewFile` 失败分支（设置 `fileContent='无法读取文件内容'`、`originalContent=null`）
+- 现象：读取失败时“编辑”按钮仍可用，且 `hasUnsavedChanges` 一开始就为 true；对范围内但超过 10 MB 或不是 UTF-8 的文件，进入编辑 → 保存 → 确认，会把“无法读取文件内容”写进真实文件。按代码推断，未实测。
+- 预期：读取失败时不允许编辑和保存。
+- 复现：打开范围内一个超过 10 MB 的文件，读取报错后点“编辑”，再点“保存”并确认。
+- 影响：可能静默覆盖用户文件。R3 新增的保存确认弹层让误操作更难发生，但没有阻止。
+- 范围外的原因：失败分支是 R3 之前就有的行为，R3 没有改它；不修它 R3 的验收也能通过。
