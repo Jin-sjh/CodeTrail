@@ -1,0 +1,236 @@
+# Trace 数据模型（schema 版本 1）
+
+统一 Trace 模型是 CodeTrail v2 各部分共用的契约：各来源的解析器产出它，入库（N2）、串联（N5）、MCP（N7）读取它。
+
+- 类型定义：`src-tauri/src/trace/model.rs`。改类型时同时改本文档。
+- 设计依据：`.viberigor/changes/add-trace-model-and-claude-code-parser/design.md`（归档后在 `changes/archive/` 下）。
+- 行为规格：`.viberigor/specs/trace-model/`、`.viberigor/specs/claude-code-ingest/`（本需求交付时同步）。
+
+## 概念
+
+| 概念 | 类型 | 含义 |
+|---|---|---|
+| 来源 | `SourceKind` | 数据来自哪个 AI 工具。稳定标识，目前只有 `claude_code` |
+| 会话 | `TraceSession` | 来源里的一个会话文件的解析结果，是模型的根 |
+| 项目 | `TraceSession.project_path` | 会话所属的项目路径。现在只是会话上的一个字段，不是独立实体；项目身份由 N5 的路径规范化规则来定 |
+| 轮次 | `Turn` | 一次输入，加上它引出的助手文本和动作 |
+| 动作 | `Action` | 一次工具调用及其结果 |
+| 文件触达 | `FileTouch` | 一个动作读或写了哪个文件 |
+
+关系：会话包含若干轮次，轮次包含若干动作，动作包含若干文件触达。子 agent 是独立的会话，用 `parent` 指回父会话。
+
+## 通用规则
+
+- **空值**：标为“可空”的字段，来源里没有就是 `null`，不用默认值顶替。序列化时键始终存在。列表为空表示“零个”。
+- **时间**：都是 UTC 毫秒（自 1970-01-01T00:00:00Z 起的整数）。来源里超过毫秒的精度被截断，不四舍五入。来源里没有时间，或时间无法解析，值都是 `null`，两种情况在诊断里分开计数。
+- **路径**：来源里的字符串原样保存，不规范化，不展开，不改分隔符。
+- **枚举**：序列化为小写加下划线的字符串。
+- **来源与解析器版本只写在会话层**：轮次和动作沿用所在会话的值。
+
+## 字段
+
+### 会话 `TraceSession`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `schema_version` | 整数 | 否 | 模型版本，当前为 1 |
+| `parser` | `ParserInfo` | 否 | 产生这份结果的解析器 |
+| `source` | `SourceKind` | 否 | `claude_code`；读到不认识的值时为 `other` |
+| `source_session_id` | 字符串 | 否 | 来源里的会话标识。Claude Code 取文件名主干 |
+| `observed_session_ids` | 字符串列表 | 否 | 文件中出现过的全部会话标识，按首次出现排序。多于一个说明文件里有从别的会话复制来的历史 |
+| `project_path` | 字符串 | 是 | 会话的项目路径。Claude Code 取文件中第一个工作目录 |
+| `git_branch` | 字符串 | 是 | 第一个非空的分支名 |
+| `title` | 字符串 | 是 | 会话标题。Claude Code 取最后一条标题记录的值 |
+| `started_at_ms` | 整数 | 是 | 文件中全部有效时间的最小值 |
+| `ended_at_ms` | 整数 | 是 | 文件中全部有效时间的最大值 |
+| `parent` | `ParentLink` | 是 | 子 agent 会话指向父会话的链接；主会话为 `null` |
+| `models` | 字符串列表 | 否 | 出现过的模型名，去重，保持首次出现顺序 |
+| `turns` | `Turn` 列表 | 否 | 按文件顺序 |
+| `status` | `ParseStatus` | 否 | 解析的完整程度 |
+| `diagnostics` | `Diagnostics` | 否 | 解析过程中的计数 |
+| `source_ref` | `SourceRef` | 否 | 来源文件；`line` 为 `null` |
+
+### `ParserInfo`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `name` | 字符串 | 否 | 解析器名，如 `claude-code` |
+| `version` | 整数 | 否 | 解析规则的版本 |
+
+### `ParentLink`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `session_id` | 字符串 | 否 | 父会话的 `source_session_id` |
+| `tool_call_id` | 字符串 | 是 | 父会话里发起这个子 agent 的动作的 `call_id` |
+| `agent_id` | 字符串 | 是 | 来源给子 agent 的标识 |
+| `agent_type` | 字符串 | 是 | 子 agent 的类型名 |
+
+### `ParseStatus`
+
+带 `kind` 字段的对象：
+
+| 写法 | 含义 |
+|---|---|
+| `{"kind": "full"}` | 正常解析 |
+| `{"kind": "metadata_only", "reason": "<原因>"}` | 文件无法识别成对话，只有会话层的元信息，`turns` 为空。`reason` 目前有 `empty`（0 字节）和 `no_conversation_records`（没有任何对话记录） |
+
+### `SourceRef`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `path` | 字符串 | 否 | 来源文件的路径。含操作系统用户名，对外暴露前由 N6 处理 |
+| `line` | 整数 | 是 | 从 1 起的行号 |
+
+### 轮次 `Turn`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `index` | 整数 | 否 | 会话内从 0 起 |
+| `kind` | `TurnKind` | 否 | 见下 |
+| `record_id` | 字符串 | 是 | 开启本轮的来源记录的标识。`implicit` 轮为 `null` |
+| `origin_session_id` | 字符串 | 是 | 开启本轮的记录自带的会话标识 |
+| `started_at_ms` | 整数 | 是 | 开启记录的时间 |
+| `ended_at_ms` | 整数 | 是 | 本轮最后一条记录的时间 |
+| `user_text` | 字符串 | 是 | 输入的文本。多个文本块按顺序用换行连接 |
+| `image_count` | 整数 | 否 | 输入里的图片数。图片内容不保存 |
+| `assistant_text` | 字符串 | 是 | 本轮助手的文本。多个文本块用空行连接 |
+| `actions` | `Action` 列表 | 否 | 按文件顺序 |
+| `source_ref` | `SourceRef` | 否 | 开启记录所在行。`implicit` 轮为本轮第一条记录所在行 |
+
+`TurnKind` 的取值：
+
+| 值 | 含义 |
+|---|---|
+| `user` | 用户输入的普通消息 |
+| `command` | 用户输入的斜杠命令 |
+| `compact_summary` | 上下文压缩后的摘要 |
+| `implicit` | 第一个输入之前就出现的助手内容 |
+| `other` | 读到不认识的值时的兜底。解析器不产出它 |
+
+### 动作 `Action`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `call_id` | 字符串 | 否 | 来源里的调用标识 |
+| `record_id` | 字符串 | 是 | 调用所在来源记录的标识 |
+| `origin_session_id` | 字符串 | 是 | 调用所在记录自带的会话标识 |
+| `kind` | `ActionKind` | 否 | 见下 |
+| `tool_name` | 字符串 | 否 | 来源里的原始工具名 |
+| `input` | 任意 JSON | 否 | 原始参数。可能含明文密钥，入库时由 N6 遮蔽 |
+| `output` | 字符串 | 是 | 结果的文本部分。没有结果为 `null`。可能很大，也可能含明文密钥 |
+| `output_has_non_text` | 布尔 | 否 | 结果里有图片等非文本块。这部分不进 `output` |
+| `is_error` | 布尔 | 是 | 来源没有标明成败时为 `null` |
+| `started_at_ms` | 整数 | 是 | 调用记录的时间 |
+| `completed_at_ms` | 整数 | 是 | 结果记录的时间 |
+| `file_touches` | `FileTouch` 列表 | 否 | 见下 |
+| `source_ref` | `SourceRef` | 否 | 调用所在行 |
+
+`ActionKind` 是封闭枚举：
+
+| 值 | 含义 |
+|---|---|
+| `read` | 读文件 |
+| `write` | 整个写入文件 |
+| `edit` | 修改文件的一部分 |
+| `command` | 执行命令 |
+| `search` | 按模式搜索文件名或内容 |
+| `mcp` | 调用 MCP 工具 |
+| `subagent` | 发起子 agent |
+| `other` | 其他工具，以及读到不认识的值时的兜底 |
+
+各来源的工具名对应哪个类型，由该来源的解析器决定，写在解析器的规格里。
+
+### 文件触达 `FileTouch`
+
+| 字段 | 类型 | 可空 | 含义 |
+|---|---|---|---|
+| `path` | 字符串 | 否 | 来源里的路径，原样 |
+| `access` | `read` 或 `write` | 否 | 读写方向。`edit` 类动作产生的是 `write` |
+
+只有读、写、编辑类动作产生文件触达。命令和搜索不推断它们碰了哪些文件。
+
+### 诊断 `Diagnostics`
+
+全部是计数，不可空。
+
+| 字段 | 含义 |
+|---|---|
+| `lines_total` | 文件的行数 |
+| `lines_invalid_json` | 不是合法 JSON 的行 |
+| `records_duplicate` | 同一文件内记录标识重复，被跳过的记录 |
+| `actions_duplicate` | 同一文件内调用标识重复，被跳过的调用 |
+| `results_duplicate` | 同一调用的第二条及以后的结果 |
+| `results_without_call` | 找不到对应调用的结果 |
+| `records_unknown_type` | 不认识的记录类型，按类型名计数 |
+| `records_ignored_type` | 已知、与对话无关的记录 |
+| `records_meta` | 系统注入的记录 |
+| `records_non_human_input` | 不是人工输入的“输入类”记录，按开头标记计数 |
+| `records_sidechain_in_main` | 主会话文件里出现的子 agent 记录，被跳过 |
+| `timestamps_missing` | 没有时间的记录 |
+| `timestamps_invalid` | 时间无法解析的记录 |
+
+## 跨文件去重（由 N2 实现）
+
+续接或分叉一个 Claude Code 会话时，原会话的历史会被原样复制进新文件，记录标识、调用标识和原会话标识都不变。所以同一轮、同一个动作会出现在多个会话文件的解析结果里。解析器只在单个文件内去重；跨文件去重在入库时做，规则如下：
+
+- 轮次的全局身份是 `(source, record_id)`，动作的全局身份是 `(source, call_id)`。同一身份只算一次。
+- 归属：`origin_session_id` 指明它原本属于哪个会话。它与所在会话的 `source_session_id` 不同，说明这是复制来的历史。
+- `record_id` 为空的轮次（`implicit`）没有全局身份，只属于所在文件。
+- 文件触达跟随动作，动作只算一次，触达也就只算一次。
+
+## 版本与兼容
+
+两个版本号各管一件事：
+
+| 版本号 | 何时加 1 | 下游怎么用 |
+|---|---|---|
+| `schema_version` | 删除字段、改名、改变字段的含义或类型 | 版本高于自己认识的，不读 |
+| `parser.version` | 同样的输入会解析出不同的结果：分类规则、工具到类型的映射、文件触达规则变了 | 版本变了就重新解析已入库的会话 |
+
+兼容变更不改 `schema_version`：新增可空字段、新增枚举值、新增诊断计数。
+
+读取方必须做到：
+
+- 忽略不认识的字段。
+- 把不认识的 `source`、轮次类型、动作类型当作 `other`。
+
+Rust 类型已经这样实现（三个枚举带兜底变体，结构体不拒绝未知字段），由 `trace::model` 的测试 `reads_json_from_a_newer_writer` 保证。`ParseStatus` 和 `FileAccess` 没有兜底，给它们加新值算破坏性变更。
+
+## 与 OpenTelemetry 生成式 AI 语义约定的对应
+
+对照的是 `open-telemetry/semantic-conventions-genai` 仓库 `docs/gen-ai/` 下的文档（2026-12-11 读取）。那里的每一页都标着 Status: Development，属性名和取值还会变，所以本模型只做对照，不直接采用它的结构，也不承诺能无损导出。
+
+本模型是为“事后读取本地记录”设计的树；OTel 是为“运行时上报”设计的 span。对应关系如下：
+
+| 本模型 | OTel | 说明 |
+|---|---|---|
+| `TraceSession.source_session_id` | `gen_ai.conversation.id` | 含义相同：一个会话的标识 |
+| `TraceSession.source` | `gen_ai.provider.name` | 不完全相同。OTel 指模型提供方，这里指产生记录的工具 |
+| `TraceSession.models` | `gen_ai.request.model`、`gen_ai.response.model` | OTel 记在每次推理的 span 上，这里只在会话层去重汇总 |
+| `Action` | `execute_tool` span | 名称建议是 `execute_tool {gen_ai.tool.name}`，类型建议 `INTERNAL` |
+| `Action.tool_name` | `gen_ai.tool.name` | 相同 |
+| `Action.call_id` | `gen_ai.tool.call.id` | 相同 |
+| `Action.input` | `gen_ai.tool.call.arguments` | 相同 |
+| `Action.output` | `gen_ai.tool.call.result` | 这里只保留文本部分 |
+| `Action.is_error` | span 状态与 `error.type` | 这里只有是否出错，没有错误类型 |
+| `Action.started_at_ms`、`completed_at_ms` | span 的起止时间 | 这里取的是调用记录和结果记录的时间 |
+| `kind = subagent` 的 `Action` | `execute_tool` span | OTel 对“把工作交给另一个 agent 的工具调用”的建议是只报这一个 span，不再另报 |
+| 子 agent 的 `TraceSession` | `invoke_agent` span | 名称建议是 `invoke_agent {gen_ai.agent.name}`，进程内调用的类型建议 `INTERNAL` |
+| `ParentLink.agent_id`、`agent_type` | `gen_ai.agent.id`、`gen_ai.agent.name` | `agent_type` 近似于名称 |
+| `ParentLink.session_id`、`tool_call_id` | span 的父子关系 | OTel 用 span 的父子表达，这里用显式的标识 |
+
+没有对齐的部分：
+
+| 本模型或 OTel 的项 | 情况 | 原因 |
+|---|---|---|
+| `Turn` | OTel 没有“轮次” | 在读过的文档里没有找到轮次或用户输入级别的 span。最接近的是一次推理的 span（`chat {模型名}`，类型 `CLIENT`），但一轮里有多次推理 |
+| `FileTouch` | OTel 没有文件触达的属性 | 通用工具只有名称、调用标识、参数和结果。文件路径只能从参数里取 |
+| `ActionKind` | OTel 没有这样的分类 | 在读过的文档里没有找到按“读、写、编辑、命令”区分工具的属性 |
+| `TurnKind`、`ParseStatus`、`Diagnostics`、`SourceRef`、`record_id`、`origin_session_id` | OTel 没有 | 它们描述的是“从本地文件解析”这件事本身 |
+| `gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens` | 本模型未采集 | 来源里同一条消息的用量会重复出现，容易重复计数；主链路也不需要。以后加属于兼容新增 |
+| `gen_ai.response.id` | 本模型未采集 | 一条消息被拆成多条记录，这里合并进轮次，不保留消息标识 |
+| 推理 span（`gen_ai.operation.name = chat`） | 本模型没有对应的层 | 助手文本直接并入轮次的 `assistant_text` |
+| 思考内容 | 本模型未采集 | MVP 不需要。以后加属于兼容新增 |
+
+对照的范围有限：推理和远程 agent 调用两页只读了属性表，没有逐行读完。

@@ -12,6 +12,7 @@
 | 1.1 | `cargo check --manifest-path src-tauri/Cargo.toml`；`git diff src-tauri/Cargo.lock`；`cargo audit --version` | check 退出码 0；`Cargo.lock` 只在 `code-trail` 的依赖列表里多一行 `"chrono"`，没有新的 `[[package]]`；`cargo audit` 未运行 | 本机没有安装 `cargo audit`（`error: no such command`）。check 有一条 `unused dependency chrono` 的清单警告，1.2 用上后消失 |
 | 1.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::time`；`cargo clippy --manifest-path src-tauri/Cargo.toml` | 6 passed，0 failed；clippy 7 个警告，与基线相同，`trace` 下没有警告，`unused dependency chrono` 已消失 | 先写测试加空实现：6 个里 4 个失败。`absent_or_null_is_missing` 和 `offsets_convert_to_the_same_utc_instant` 在空实现下就通过（空实现恒返回“缺失”），前者属于约束类测试，后者的换算值由 `utc_z_suffix` 的固定毫秒数把关 |
 | 1.3 | `cargo test --manifest-path src-tauri/Cargo.toml trace::model`；`cargo clippy …`；`cargo test …`（全量） | 5 passed，0 failed；clippy 7 个警告，与基线相同；全量 87 passed（原有 76 加新增 11），0 failed | 测试与类型同时写出，所以做了一次改坏复核：去掉三个 `#[serde(other)]`、`rename_all`，并把 `SCHEMA_VERSION` 改成 0，5 个测试里 3 个失败（版本号、枚举写法、读取较新 JSON）；还原后全部通过。`missing_fields_serialize_as_null_not_defaults` 和往返测试在改坏时仍通过，它们防的是以后有人加 `skip_serializing_if` 或改字段 |
+| 1.4 | 脚本核对：`model.rs` 里每个 `pub` 字段名是否出现在 `trace-schema.md`；文档“字段”一节的每个名字是否在代码里；人工对照验收第 1 条 | 代码的 63 个字段全部在文档里；文档里多出的 11 个名字都是枚举取值，对应枚举变体；6 个概念、可空性、两个版本号、兼容规则、OTel 对照表（含未对齐项及原因）、跨文件去重规则都已写入 | OTel 文档由取网页的子 agent 读取 `semantic-conventions-genai` 仓库 6 个页面后转述；推理和远程 agent 两页只读了属性表，文档末尾已注明。`.viberigor/README.md` 的索引还没有加这份文档，留到 4.1 一起处理 |
 
 ## 规格一致性
 

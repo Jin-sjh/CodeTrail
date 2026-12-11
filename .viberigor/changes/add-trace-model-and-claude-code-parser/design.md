@@ -278,4 +278,4 @@ fixture 全部手写、虚构，例如路径用 `C:\work\demo` 和 `/home/demo/p
 
 ## Open Questions
 
-- OTel 的 span 名称和类型的建议在新的 GitHub 仓库里，本次没有读取。只影响 schema 文档里对照表的备注，CP1 写文档时再查。
+- （已解决，2026-12-11，任务 1.4）OTel 的 span 名称和类型的建议已从 `open-telemetry/semantic-conventions-genai` 的 `docs/gen-ai/` 读到：工具调用是 `execute_tool {工具名}`、`INTERNAL`；进程内 agent 调用是 `invoke_agent {agent 名}`、`INTERNAL`；推理是 `chat {模型名}`、`CLIENT`；全部标为 Development；没有“轮次”和文件触达。结论写进了 `trace-schema.md` 的对照表，不影响模型。

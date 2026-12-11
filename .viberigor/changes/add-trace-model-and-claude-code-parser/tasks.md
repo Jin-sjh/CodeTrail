@@ -49,7 +49,7 @@
     - “读取较新版本写出的 JSON”：多出的字段被忽略，未知的 `kind` 读成兜底变体
   - Depends on: 1.1
 
-- [ ] 1.4 写 `trace-schema.md`
+- [x] 1.4 写 `trace-schema.md`
   - Files: `.viberigor/artifacts/project/architecture/trace-schema.md`（新增）
   - Steps:
     - 写 6 个概念、每个字段的含义和是否可为空、`schema_version` 与 `parser.version` 的递增规则、兼容规则（Compatibility 一节）。
