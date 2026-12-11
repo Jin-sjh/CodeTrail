@@ -34,7 +34,7 @@
     - 缺少字段返回“缺失”，非字符串或无法解析的字符串返回“无效”。
   - Depends on: 1.1
 
-- [ ] 1.3 模型类型 `model.rs`
+- [x] 1.3 模型类型 `model.rs`
   - Files: `src-tauri/src/trace/model.rs`
   - Steps:
     - 先写会失败的测试。
