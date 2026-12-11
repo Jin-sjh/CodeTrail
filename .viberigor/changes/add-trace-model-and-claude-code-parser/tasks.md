@@ -97,7 +97,7 @@
     - 以及 trace-model 规格的“复制来的历史保留原始会话标识”
   - Depends on: 1.2, 1.3, 2.1
 
-- [ ] 2.3 动作识别、去重与结果回填
+- [x] 2.3 动作识别、去重与结果回填
   - Files: `src-tauri/src/trace/claude_code.rs`
   - Steps:
     - 先写会失败的测试。

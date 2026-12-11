@@ -108,6 +108,7 @@ struct Parser {
     seen_records: HashSet<String>,
     /// 调用标识 → （轮次下标，动作下标）
     actions_by_call: HashMap<String, (usize, usize)>,
+    calls_with_result: HashSet<String>,
 }
 
 impl Parser {
@@ -126,6 +127,7 @@ impl Parser {
             is_main,
             seen_records: HashSet::new(),
             actions_by_call: HashMap::new(),
+            calls_with_result: HashSet::new(),
         }
     }
 
@@ -332,8 +334,12 @@ impl Parser {
         }
     }
 
-    fn action(&mut self, _context: &RecordContext, block: &Map<String, Value>) {
+    fn action(&mut self, context: &RecordContext, block: &Map<String, Value>) {
         let Some(call_id) = str_field(block, "id") else { return };
+        if self.actions_by_call.contains_key(call_id) {
+            self.session.diagnostics.actions_duplicate += 1;
+            return;
+        }
         let tool_name = str_field(block, "name").unwrap_or("").to_string();
         let input = block.get("input").cloned().unwrap_or(Value::Null);
         let turn_index = self.session.turns.len() - 1;
@@ -351,7 +357,7 @@ impl Parser {
             output: None,
             output_has_non_text: false,
             is_error: None,
-            started_at_ms: None,
+            started_at_ms: context.at_ms,
             completed_at_ms: None,
             source_ref: SourceRef {
                 path: self.source_path.clone(),
@@ -360,7 +366,24 @@ impl Parser {
         });
     }
 
-    fn backfill_result(&mut self, _context: &RecordContext, _result: &Map<String, Value>) {}
+    /// 按调用标识把结果填回动作。同一调用的第一条结果生效（design.md D4）。
+    fn backfill_result(&mut self, context: &RecordContext, result: &Map<String, Value>) {
+        let target = str_field(result, "tool_use_id").and_then(|id| self.actions_by_call.get(id).copied());
+        let Some((turn_index, action_index)) = target else {
+            self.session.diagnostics.results_without_call += 1;
+            return;
+        };
+        let action = &mut self.session.turns[turn_index].actions[action_index];
+        if !self.calls_with_result.insert(action.call_id.clone()) {
+            self.session.diagnostics.results_duplicate += 1;
+            return;
+        }
+        let (output, has_non_text) = result_output(result.get("content"));
+        action.output = output;
+        action.output_has_non_text = has_non_text;
+        action.is_error = result.get("is_error").and_then(Value::as_bool);
+        action.completed_at_ms = context.at_ms;
+    }
 }
 
 impl UserInput {
@@ -389,8 +412,35 @@ impl UserInput {
 }
 
 /// 工具名对应的动作类型（design.md D5）。
-fn action_kind(_tool_name: &str) -> ActionKind {
-    ActionKind::Other
+fn action_kind(tool_name: &str) -> ActionKind {
+    match tool_name {
+        "Read" => ActionKind::Read,
+        "Write" => ActionKind::Write,
+        "Edit" | "MultiEdit" | "NotebookEdit" => ActionKind::Edit,
+        "Bash" | "PowerShell" => ActionKind::Command,
+        "Grep" | "Glob" => ActionKind::Search,
+        "Agent" | "Task" => ActionKind::Subagent,
+        name if name.starts_with("mcp__") => ActionKind::Mcp,
+        _ => ActionKind::Other,
+    }
+}
+
+/// 工具结果的文本部分，以及它是否还带着图片等非文本块。
+/// 内容是字符串，或由块组成的数组；文本块按顺序用换行连接。
+fn result_output(content: Option<&Value>) -> (Option<String>, bool) {
+    if let Some(Value::String(text)) = content {
+        return (Some(text.clone()), false);
+    }
+    let mut texts: Vec<&str> = Vec::new();
+    let mut has_non_text = false;
+    for block in blocks(content) {
+        match str_field(block, "type") {
+            Some("text") => texts.extend(str_field(block, "text")),
+            _ => has_non_text = true,
+        }
+    }
+    let output = if texts.is_empty() { None } else { Some(texts.join("\n")) };
+    (output, has_non_text)
 }
 
 /// 文件工具按参数里的路径产生文件触达（design.md D5）。
@@ -599,6 +649,125 @@ mod tests {
         assert_eq!(session.turns[1].origin_session_id.as_deref(), Some("demo-session-0001"));
         assert_eq!(session.turns[5].origin_session_id.as_deref(), Some("older-session-0000"));
         assert_eq!(session.turns[5].record_id.as_deref(), Some("u-016"));
+    }
+
+    fn action<'a>(session: &'a TraceSession, call_id: &str) -> &'a Action {
+        let found: Vec<&Action> = session
+            .turns
+            .iter()
+            .flat_map(|turn| turn.actions.iter())
+            .filter(|action| action.call_id == call_id)
+            .collect();
+        assert_eq!(found.len(), 1, "调用 {call_id} 应该恰好有一个动作");
+        found[0]
+    }
+
+    #[test]
+    fn tools_map_to_action_kinds() {
+        let session = main_session();
+        let kinds: Vec<(&str, ActionKind)> = session
+            .turns
+            .iter()
+            .flat_map(|turn| turn.actions.iter())
+            .map(|action| (action.call_id.as_str(), action.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("call-read-1", ActionKind::Read),
+                ("call-bash-1", ActionKind::Command),
+                ("call-write-1", ActionKind::Write),
+                ("call-edit-1", ActionKind::Edit),
+                ("call-edit-2", ActionKind::Edit),
+                ("call-multi-1", ActionKind::Edit),
+                ("call-nb-1", ActionKind::Edit),
+                ("call-grep-1", ActionKind::Search),
+                ("call-mcp-1", ActionKind::Mcp),
+                ("call-agent-1", ActionKind::Subagent),
+                ("call-other-1", ActionKind::Other),
+            ]
+        );
+        assert_eq!(action_kind("PowerShell"), ActionKind::Command);
+        assert_eq!(action_kind("Glob"), ActionKind::Search);
+        assert_eq!(action_kind("Task"), ActionKind::Subagent);
+        assert_eq!(action_kind("mcp__"), ActionKind::Mcp);
+        assert_eq!(action_kind("read"), ActionKind::Other, "工具名区分大小写");
+    }
+
+    // 规格 trace-model「未知工具」
+    #[test]
+    fn unknown_tool_is_other_and_keeps_name_and_input() {
+        let session = main_session();
+        let unknown = action(&session, "call-other-1");
+        assert_eq!(unknown.kind, ActionKind::Other);
+        assert_eq!(unknown.tool_name, "Teleport");
+        assert_eq!(
+            unknown.input,
+            serde_json::json!({ "target": "moon", "file_path": "/home/demo/proj/ignored.txt" })
+        );
+    }
+
+    // 规格「同一调用出现两次」
+    #[test]
+    fn a_repeated_call_id_yields_one_action() {
+        let session = main_session();
+        let grep = action(&session, "call-grep-1");
+        assert_eq!(grep.input["pattern"], "TODO", "保留首次出现的调用");
+        assert_eq!(session.diagnostics.actions_duplicate, 1);
+    }
+
+    // 规格「调用与结果配对」
+    #[test]
+    fn result_is_backfilled_into_its_call() {
+        let session = main_session();
+        let bash = action(&session, "call-bash-1");
+        assert_eq!(bash.kind, ActionKind::Command);
+        assert_eq!(bash.tool_name, "Bash");
+        assert_eq!(bash.output.as_deref(), Some("cat: 找不到文件"));
+        assert_eq!(bash.is_error, Some(true));
+        assert_eq!(bash.started_at_ms, at(6));
+        assert_eq!(bash.completed_at_ms, at(7));
+        assert!(!bash.output_has_non_text);
+    }
+
+    #[test]
+    fn first_result_wins_and_later_ones_are_counted() {
+        let session = main_session();
+        let read = action(&session, "call-read-1");
+        assert_eq!(read.output.as_deref(), Some("name = \"demo\""));
+        assert_eq!(read.is_error, Some(false));
+        assert_eq!(read.completed_at_ms, at(5));
+        assert_eq!(session.diagnostics.results_duplicate, 1);
+        assert_eq!(session.diagnostics.results_without_call, 1);
+    }
+
+    // 规格「调用没有结果」
+    #[test]
+    fn a_call_without_result_has_empty_outcome() {
+        let session = main_session();
+        let unanswered = action(&session, "call-other-1");
+        assert_eq!(unanswered.output, None);
+        assert_eq!(unanswered.is_error, None);
+        assert_eq!(unanswered.completed_at_ms, None);
+        assert_eq!(unanswered.started_at_ms, at(32));
+    }
+
+    // 规格 trace-model「来源未提供分支与成败」的后半句
+    #[test]
+    fn missing_error_flag_stays_empty() {
+        let session = main_session();
+        let write = action(&session, "call-write-1");
+        assert_eq!(write.output.as_deref(), Some("已写入"));
+        assert_eq!(write.is_error, None, "结果没有标明成败时不当作成功");
+    }
+
+    #[test]
+    fn non_text_result_blocks_are_flagged_and_left_out() {
+        let session = main_session();
+        let notebook = action(&session, "call-nb-1");
+        assert_eq!(notebook.output.as_deref(), Some("单元格已更新\n共 1 处"));
+        assert!(notebook.output_has_non_text);
+        assert!(!action(&session, "call-edit-1").output_has_non_text);
     }
 
     #[test]
