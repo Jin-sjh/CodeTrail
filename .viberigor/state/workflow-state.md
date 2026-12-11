@@ -7,13 +7,13 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 8（v2 N1+N3：add-trace-model-and-claude-code-parser）
 - 分支：main（PR #1 至 #4 全部已合并，main 在 3fe0919，CI 三平台通过）
-- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 6 交付进行中：正式规格已同步，PR 描述已写好，等用户同意推送。R3、I-004 已合并；真实窗口手动验证未做
+- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 6 已完成：PR #5 已合并（main 在 c27016b），CI 三平台通过；等用户确认后进入阶段 7（knowledge.md、归档）。
 - 当前需求及其目录：`.viberigor/changes/add-trace-model-and-claude-code-parser/`（需求来源 `.viberigor/artifacts/project/requirements/product-requirements-v2.md` 的 N1、N3）
 - 本任务起点提交与最近一次提交：起点 3fe0919，阶段 4 起点 a545325；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005 暂缓
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户同意后推送到分支 `feat/trace-model-and-claude-code-parser`，用户开 PR；CI 通过后补记 PR 和 CI；再请用户逐条决定 I-002、I-003、I-005。本地未推送的提交在 2026-12-11 按用户要求改写过一次（去掉 verification.md 早先版本里的本机用户名等字样），记录里的提交号已是新的
+- 下一动作：用户确认后进入阶段 7。阶段 6 的补记提交在本地 main 上，未推送；推送前要用户同意
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -184,7 +184,7 @@
 | S8-4-CP2 | 4 开发 | 任务 2.1–2.6：主会话 fixture、记录分类与轮次切分、动作与结果回填、文件触达、溯源与降级、改坏复核；每个任务验证后提交；检查点处用户确认 | vr-test-driven-development、vr-incremental-implementation | 已完成 | 提交 2497055、6df530b、fab453d、e84cb83、329e209，以及本次记录的提交；`cargo test` 121 passed（原有 76 加新增 45），clippy 仍是 7 个警告；改坏复核 3 处都被测试抓到；写 fixture 前做了第三次只读结构核查（只取类型名、字段名和数量）；详见 `verification.md` | 用户 2026-12-11 确认 |
 | S8-4-CP3 | 4 开发 | 任务 3.1–4.2：子 agent 解析、会话文件发现、冒烟运行、术语表与索引、集成检查；每个任务验证后提交；检查点处用户确认 | vr-test-driven-development、vr-incremental-implementation | 已完成 | 提交 8d500d0、0e9baa1、757f1f9、0a48e14，以及本次记录的提交；`cargo test` 129 passed、1 ignored（原有 76 加新增 53），clippy 仍是 7 个警告；冒烟运行 450 个文件全部完整解析，数字与独立的 Python 统计一致；9 条验收中前端三条命令留到阶段 5；详见 `verification.md` | 用户 2026-12-11 确认，并同意冒烟运行的汇总数字留在仓库 |
 | S8-5 | 5 回归与审查 | 规格一致性检查、六类验证、独立审查并逐条核实处理、QA；补齐 verification.md；用户确认 | vr-spec-verify、独立审查子 agent、vr-receiving-code-review、vr-test-driven-development | 已完成 | 规格一致性：无 CRITICAL，1 个 WARNING 已补；回归：`npm run lint`、`npm test`（19 passed）、`npm run build`、`cargo check`、`cargo test`、`cargo clippy`（7 个警告，同基线）、`npm audit`（0 个漏洞）全部通过；独立审查：无 CRITICAL，9 个 WARNING、6 个 SUGGESTION，逐条核实（含第四次只读结构核查），12 条修复、3 条说明理由后不改；其中 W3 影响大：141 条用户输入因首个文本块是系统提醒而被整条丢掉，已改为按文本块区分，并先更新了规格（新增 3 个场景）、design.md D11 和 tasks.md 第 5 组；修复后 `cargo test` 141 passed、1 ignored，冒烟运行 454 个文件全部完整解析；`cargo audit` 未运行、CI 未触发（未推送） | 用户 2026-12-11 确认，并要求改写本地未推送的历史去掉本机标识（已完成） |
-| S8-6 | 6 交付 | 正式规格、变更说明、推送、PR、范围外问题 | vr-spec-sync、vr-git-workflow-and-versioning、vr-issue-capture | 进行中 | 正式规格 `.viberigor/specs/trace-model`、`claude-code-ingest` 已建；变更说明写在 verification.md“交付”；PR 描述 `pr-description.md`；最终提交上重跑 `npm run lint`（0 个问题）、`npm test`（19 passed）、`npm run build`、`cargo check`、`npm audit`（0）通过；推送：等用户同意 | 用户同意推送 |
+| S8-6 | 6 交付 | 正式规格、变更说明、推送、PR、范围外问题 | vr-spec-sync、vr-git-workflow-and-versioning、vr-issue-capture | 已完成 | 正式规格 `.viberigor/specs/trace-model`、`claude-code-ingest` 已建；变更说明写在 verification.md“交付”；PR 描述 `pr-description.md`；最终提交上重跑 `npm run lint`（0 个问题）、`npm test`（19 passed）、`npm run build`、`cargo check`、`npm audit`（0）通过；推送：已推送到 `feat/trace-model-and-claude-code-parser`（123307c，用户同意）；PR #5 已由用户合并（c27016b）；CI：PR 运行 48785287855（123307c）和 main 运行 48785311719（c27016b）三平台全部通过 ；范围外问题 I-002、I-003、I-005 用户决定全部暂缓 | 用户确认后进入阶段 7 |
 
 ## 安装结果
 

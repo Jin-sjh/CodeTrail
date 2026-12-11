@@ -64,7 +64,7 @@
   - `npm audit`：0 vulnerabilities。
 - 冒烟运行：主会话 109 个、子 agent 345 个，454 个文件全部完整解析；无效行、未知记录类型、缺失时间都是 0。
 - 回归验证结果：没有新增失败。前端代码没有改动。
-- CI 报告：<推送后补>
+- CI 报告：https://github.com/Jin-sjh/CodeTrail/actions/runs/48785287855 ，提交 `123307c`，Windows、macOS、Ubuntu 三个平台全部 success；合并后 main 的运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48785311719 （`c27016b`）同样三平台 success。（PR 开出时这里写的是“推送后补”，合并后补记。）
 
 ## 6. 影响与风险
 

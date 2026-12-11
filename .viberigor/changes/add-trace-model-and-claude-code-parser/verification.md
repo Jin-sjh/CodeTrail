@@ -209,9 +209,9 @@ No critical issues。1 个 WARNING（测试覆盖缺一条断言，实现无误�
 | 步骤 | 状态 | 链接或说明 |
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/trace-model`（7 个要求、11 个场景）和 `.viberigor/specs/claude-code-ingest`（9 个要求、23 个场景），内容与规格变更一致 |
-| PR | 未做 | PR 描述已写好（`pr-description.md`），等用户同意推送后由用户开 PR |
-| 合并 | 未做 | 等 PR 和 CI |
+| PR | 已完成 | 用户同意后推送到 `feat/trace-model-and-claude-code-parser`（123307c），用户开 https://github.com/Jin-sjh/CodeTrail/pull/5 |
+| 合并 | 已完成 | 用户合并，main 在 c27016b。合并时 CI 还没跑完，之后两次运行都通过。CI 三平台全部通过：PR 运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48785287855 （提交 123307c）和合并后 main 运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48785311719 （提交 c27016b），Windows、macOS、Ubuntu 均 success |
 | 发布 | 不适用 | 本任务不改应用行为，不单独发布 |
 | 发布后验证 | 不适用 | 同上 |
 
-本任务记下的范围外问题：无。问题清单里还有前面任务留下的 I-002、I-003、I-005（待提交），推送和 PR 之后请用户逐条决定。
+本任务记下的范围外问题：无。问题清单里还有前面任务留下的 I-002、I-003、I-005（待提交），推送和 PR 之后已请用户决定：三条全部暂缓（2026-12-11），留到下一个任务的阶段 6 再问。
