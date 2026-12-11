@@ -3,7 +3,7 @@
 统一 Trace 模型是 CodeTrail v2 各部分共用的契约：各来源的解析器产出它，入库（N2）、串联（N5）、MCP（N7）读取它。
 
 - 类型定义：`src-tauri/src/trace/model.rs`。改类型时同时改本文档。
-- 设计依据：`.viberigor/changes/add-trace-model-and-claude-code-parser/design.md`（归档后在 `changes/archive/` 下）。
+- 设计依据：`.viberigor/changes/archive/2026-12-11-add-trace-model-and-claude-code-parser/design.md`。
 - 行为规格：`.viberigor/specs/trace-model/`、`.viberigor/specs/claude-code-ingest/`（本需求交付时同步）。
 
 ## 概念

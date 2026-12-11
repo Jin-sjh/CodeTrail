@@ -41,7 +41,7 @@
 依据：`package.json`、`tsconfig.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和现有源码。
 
 - 技术栈是 Tauri 2（Rust 后端）加 React 18、TypeScript（`strict`）、Vite 6、Tailwind CSS 3。前端与后端只通过 Tauri 命令（`invoke`）通信，契约的细节见两份目录规则。
-- 后端有 76 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，以及 `src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试）；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
+- 后端有 141 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，`src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试，以及 `src-tauri/src/trace/` 的 Trace 模型与 Claude Code 解析测试），另有 1 个默认跳过的冒烟测试；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
 - 仓库里有历史遗留的受版本控制文件：`src-tauri/src/main.rs.bak`、`tsconfig.tsbuildinfo`、根目录的 QA 报告和 `figma-flow-visualization.html`。它们不在任何任务范围内时不动、不删，发现问题告诉用户。
 - 提交信息沿用现有历史的写法：`<类型>: <中文描述>`，如 `feat: 增强文件处理与数据可视化`。
 - 面向用户的界面文案和项目文档用中文。
@@ -102,7 +102,7 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 |---|---|---|
 | `src/**`（TypeScript、TSX、CSS） | `npm run lint`、`npm test`、`npm run build`（类型检查加构建） | 已写入 CI（三平台通过）；本机手工运行通过（2026-12-08） |
 | `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
-| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（76 个测试） | 已写入 CI；2026-12-10 在本机通过（76 passed，其中 3 个文件符号链接用例在无权限的 Windows 上跳过） |
+| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（141 个测试，另有 1 个默认跳过） | 已写入 CI；2026-12-11 在本机通过（141 passed，1 ignored；其中 3 个文件符号链接用例在无权限的 Windows 上走跳过分支，计入 passed） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |
 | 前端行为 | `npm test`（Vitest，19 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳和 `Tools.tsx` 的文件保存（二次确认、Ctrl+S 与保存按钮）与密钥遮蔽（提示、显示密钥、遮蔽下禁止编辑）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
 
@@ -114,10 +114,13 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 - 前端测试只对 `src/utils/tauri.ts` 打桩、只用桩数据，约定见 [前端目录规则](scopes/frontend.md)。
 - Windows 上没有开发者模式时不能创建文件符号链接，相关测试会走“跳过”分支，等于没测。路径安全测试里的目录链接用目录联接（`mklink /J`）作退路，保证本机真实运行；文件链接的结论以 CI 为准，验证记录里写明哪些用例本机跳过（R3）。
 - 在 Git Bash 里，一条命令内不用 `$(...)` 命令替换（受限环境下会 `fork: Permission denied`，后半截静默不执行）；修改含反斜杠的代码（如 Windows 路径字面量）用编辑工具，不用 `sed`、heredoc 或内嵌 Python 字符串，反斜杠会被逐层吃掉（R3）。
+- 改 Markdown 表格或一次改多处文档时，用写文件工具写出脚本再运行，每处替换前断言原文恰好出现一次；不用 `sed` 按行号插入、删除或移动行。N1+N3 中按行号移动表格行丢了一行，含反斜杠的补丁也又被写坏了三次。
+- 为外部数据格式（如 AI 工具的会话记录）定分类规则前，用只读结构核查统计混合情况：一条记录里同时出现几类内容时各有多少条，按内容块统计，不只看整条记录的开头。N1+N3 只按记录开头判断，漏掉了 141 条“系统提醒块在前、用户真正的话在后”的输入，冒烟运行的总数也看不出来。
 
 ## 安全与授权
 
 - 本应用读取用户机器上 AI 编程工具的本地数据（对话、活动记录、配置）。这些内容不得写进日志、提交、Issue 或测试夹具。
+- 仓库里的文件不写出本机的真实字样：用户名、账号、组织名、真实项目名、本机路径。检查命令的参数也算，泄漏检查和结构核查只写检查了哪类内容、结果是多少。N1+N3 的验证记录原样写出了 `grep` 模式，事后改写了 13 个本地提交才去掉。
 - 文件命令 `read_file_content`、`save_file_content`、`open_path`、`list_dir_contents` 只能访问允许范围（R3，2026-12-10）：三个工具的数据目录（`~/.cursor`、`~/.codebuddy`、`~/.claude`）、系统数据目录下的 `Cursor` 与 `CodeBuddy CN`，以及本次运行中 `scan_project_data` 登记的项目目录。校验在 `src-tauri/src/security.rs` 的 `resolve_in_scope`：展开 `~` 后解析 `..` 与符号链接，按路径组件比较。范围外一律报错，不静默返回空。新增或修改文件系统相关的命令必须走同一个校验，扩大允许范围前先在设计里写明并经用户确认。
 - `read_file_content` 默认遮蔽疑似密钥（`security::mask_secrets`，标记 `•••[已遮蔽]•••`），只有用户点“显示密钥”才传 `reveal: true`。遮蔽是尽力而为，不是安全边界，界面不宣称“已脱敏”。活动日志与 Cursor 对话详情尚未遮蔽。
 - 登记或扩大允许范围的入口本身是攻击面。凡是把目录加进 `security::AccessScope` 的代码（项目扫描，以及以后自定义 agent 的根目录），都要走 `register` / `register_within`：拒绝 HOME、HOME 的上级和文件系统根目录，且只登记解析后仍在预期上级目录之内的路径。每个入口都要有“链接指向范围外”和“HOME 或根目录”两类测试。R3 中扫描目录里一个指向 HOME 的链接曾让整个 HOME 进入范围，自测和规格一致性检查都没发现。
@@ -130,3 +133,5 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 对照需求查正确性，跳过风格；按影响排序；不要为了过审查加抽象。
 
 涉及路径范围、权限、密钥等安全相关的改动，在阶段 5 加一次独立审查：只给审查方代码范围和需求文档，不给本人的结论，并允许它在仓库外复现问题。审查意见逐条核实后再改（R3 的 HOME 越权就是这样发现的）。
+
+解析本机 AI 工具数据的改动（如 `src-tauri/src/trace/` 下的解析器），阶段 5 同样做独立审查，做法同上。N1+N3 丢弃用户输入的问题，自测、冒烟运行和规格一致性检查都没发现，是独立审查发现的。

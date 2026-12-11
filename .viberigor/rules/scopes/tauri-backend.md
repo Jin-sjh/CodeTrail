@@ -23,4 +23,4 @@
 
 ## 验证
 
-改动后运行 `cargo check --manifest-path src-tauri/Cargo.toml`；涉及命令契约时再用 `npm run tauri dev` 从前端实际触发。后端有 76 个 Rust 测试（`main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，`security.rs` 的 `tests` 与 `mask_tests`；文件符号链接用例在没有权限的 Windows 上会跳过），改动后也运行 `cargo test --manifest-path src-tauri/Cargo.toml`；新增测试只用临时目录，不读取用户真实数据。
+改动后运行 `cargo check --manifest-path src-tauri/Cargo.toml`；涉及命令契约时再用 `npm run tauri dev` 从前端实际触发。后端有 141 个 Rust 测试（`main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，`security.rs` 的 `tests` 与 `mask_tests`，`trace/` 下三个文件各自的 `tests`；文件符号链接用例在没有权限的 Windows 上会跳过），改动后也运行 `cargo test --manifest-path src-tauri/Cargo.toml`；新增测试只用临时目录或 `src-tauri/tests/fixtures/` 下手写的虚构数据，不读取用户真实数据。唯一的例外是用户在 N1+N3 同意的冒烟测试 `trace::claude_code::tests::smoke_real_sessions`：标 `#[ignore]`，设 `CODETRAIL_SMOKE=1` 才读取本机会话目录，只输出数字，不进 CI。新增类似测试要先经用户同意。
