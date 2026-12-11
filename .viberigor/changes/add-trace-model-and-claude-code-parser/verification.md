@@ -10,6 +10,7 @@
 |---|---|---|---|
 | 基线 | `cargo clippy --manifest-path src-tauri/Cargo.toml`；`cargo test --manifest-path src-tauri/Cargo.toml` | clippy 7 个警告（全在 bin）；76 passed，0 failed，0 ignored | 改动前在 a545325 上运行，作为“不新增警告”和“原有测试不受影响”的对照 |
 | 1.1 | `cargo check --manifest-path src-tauri/Cargo.toml`；`git diff src-tauri/Cargo.lock`；`cargo audit --version` | check 退出码 0；`Cargo.lock` 只在 `code-trail` 的依赖列表里多一行 `"chrono"`，没有新的 `[[package]]`；`cargo audit` 未运行 | 本机没有安装 `cargo audit`（`error: no such command`）。check 有一条 `unused dependency chrono` 的清单警告，1.2 用上后消失 |
+| 1.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::time`；`cargo clippy --manifest-path src-tauri/Cargo.toml` | 6 passed，0 failed；clippy 7 个警告，与基线相同，`trace` 下没有警告，`unused dependency chrono` 已消失 | 先写测试加空实现：6 个里 4 个失败。`absent_or_null_is_missing` 和 `offsets_convert_to_the_same_utc_instant` 在空实现下就通过（空实现恒返回“缺失”），前者属于约束类测试，后者的换算值由 `utc_z_suffix` 的固定毫秒数把关 |
 
 ## 规格一致性
 

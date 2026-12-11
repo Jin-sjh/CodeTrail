@@ -22,7 +22,7 @@
     - 本机有 `cargo audit` 就运行并记录结果，没有就在验证记录里写“未运行”及原因。
   - No test needed: 只加依赖和空模块，不改行为。
 
-- [ ] 1.2 时间戳解析 `time.rs`
+- [x] 1.2 时间戳解析 `time.rs`
   - Files: `src-tauri/src/trace/time.rs`
   - Steps:
     - 先写会失败的测试。
