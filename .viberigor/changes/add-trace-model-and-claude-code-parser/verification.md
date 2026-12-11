@@ -15,13 +15,35 @@
 | 1.4 | 脚本核对：`model.rs` 里每个 `pub` 字段名是否出现在 `trace-schema.md`；文档“字段”一节的每个名字是否在代码里；人工对照验收第 1 条 | 代码的 63 个字段全部在文档里；文档里多出的 11 个名字都是枚举取值，对应枚举变体；6 个概念、可空性、两个版本号、兼容规则、OTel 对照表（含未对齐项及原因）、跨文件去重规则都已写入 | OTel 文档由取网页的子 agent 读取 `semantic-conventions-genai` 仓库 6 个页面后转述；推理和远程 agent 两页只读了属性表，文档末尾已注明。`.viberigor/README.md` 的索引还没有加这份文档，留到 4.1 一起处理 |
 | 2.1 | Python 逐行 `json.loads`；`grep -c` 检查本机用户目录名、账号名、组织名和真实项目名（具体字样不写进仓库） | 47 行，只有第 10 行不是合法 JSON（有意为之）；grep 计数 0 | fixture 全部手写、虚构（路径 `C:workdemo`、`/home/demo/proj`，会话标识 `demo-session-0001`）。写之前又做了一次只读核查，只取记录类型名、字段名和数量（24 种类型、`custom-title` 的字段是 `customTitle`、工具结果的内容是字符串或块数组），不读内容 |
 | 2.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 13 passed，0 failed；clippy 7 个警告，与基线相同 | 先写测试加空实现（不读任何行）：13 个里 12 个失败；`sidechain_records_in_a_main_file_are_left_out` 是“不得发生”类测试，空实现下就通过。接上逐行处理后全部通过。本任务里动作只有调用标识、工具名和参数，类型、去重、结果、文件触达、时间留给 2.3–2.5 |
-| 2.3 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 21 passed，0 failed；clippy 7 个警告，与基线相同 | 先加 8 个测试：7 个失败，`unknown_tool_is_other_and_keeps_name_and_input` 在占位实现（类型恒为 `other`）下就通过，它的把关由 `tools_map_to_action_kinds` 里的另外 10 个类型间接完成。实现后全部通过。动作的开始和完成时间也在这一步填了，比任务清单写的早（原定 2.5）。补丁脚本一度把 `"
+| 2.3 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 21 passed，0 failed；clippy 7 个警告，与基线相同 | 先加 8 个测试：7 个失败，`unknown_tool_is_other_and_keeps_name_and_input` 在占位实现（类型恒为 `other`）下就通过，它的把关由 `tools_map_to_action_kinds` 里的另外 10 个类型间接完成。实现后全部通过。动作的开始和完成时间也在这一步填了，比任务清单写的早（原定 2.5）。补丁脚本一度把换行转义写成字符串里的真换行，已用编辑工具改回，行为不变 |
 | 2.4 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 28 passed，0 failed；clippy 7 个警告，与基线相同 | 先加 7 个测试：5 个失败；`non_file_tools_yield_no_touch` 和 `missing_or_mistyped_path_yields_no_touch` 是“不得发生”类测试，占位实现（恒返回空）下就通过，2.6 的改坏复核不覆盖它们，它们防的是以后有人给命令或未知工具加上路径推断。实现后全部通过 |
 | 2.5 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；`cargo test …`（全量） | 34 passed，0 failed；clippy 7 个警告，与基线相同；全量 121 passed（原有 76 加新增 45），0 failed | 先加 6 个测试和 2 个降级 fixture（0 字节文件、只有标题和未知类型的文件）：5 个失败；`unreadable_file_is_the_only_error` 在实现前就通过（读文件失败本来就返回错误），属约束类测试。补丁脚本第一次因反斜杠转义没匹配上，断言在写入前拦下，文件未被改动；含反斜杠的那一处改用编辑工具 |
 | 2.6 | 逐个临时改坏 `claude_code.rs` 后运行 `cargo test … trace::claude_code`，每次用 `git checkout` 还原 | 改坏 1（非人工输入当成普通输入）：10 个测试失败；改坏 2（去掉“第一条结果生效”的提前返回）：1 个失败（`first_result_wins_and_later_ones_are_counted`）；改坏 3（`Write` 不再识别 `path`）：1 个失败（`write_accepts_the_alternative_path_parameter`）；还原后 34 passed，`git status` 干净 | 改坏 2 和 3 各只有 1 个测试把关，属预期：每条行为对应一个场景 |
 | 3.1 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；fixture 的 `grep -rc` 真实名字检查 | 39 passed，0 failed；clippy 7 个警告，与基线相同；5 个子 agent fixture 文件的 grep 计数都是 0 | 先加 5 个测试和 fixture（a1 带 `.meta.json`，a2 带 `.json`，a3 没有元信息）：4 个失败；`subagent_file_parses_as_its_own_session` 在实现前就通过，因为解析本身不依赖父链接。实现后全部通过。子 agent 会话的 `source_session_id` 取文件名主干（如 `agent-a1`），文件内记录的会话标识是父会话的，体现在 `observed_session_ids` 里 |
 | 3.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；运行后检查临时目录 | 42 passed，0 failed；clippy 7 个警告，与基线相同；测试通过后临时目录里没有残留的 `codetrail-trace-*` | 先加 3 个测试加空实现：2 个失败；`discover_on_a_missing_root_is_empty` 在空实现下就通过，属约束类测试。测试把 fixture 复制进系统临时目录下的唯一子目录，再放入 5 个不该被列出的文件（非 jsonl、层级不对、不在 `subagents` 下、不以 `agent-` 开头）。失败的那次运行留下 2 个临时目录，已手工删除 |
-"` 写成字符串里的真换行，已用编辑工具改回，行为不变 |
+| 3.3 | ① `cargo test … smoke_real_sessions -- --ignored --nocapture`（不设环境变量）；② 同一命令前加 `CODETRAIL_SMOKE=1`；③ `cargo test …`（全量）；④ 临时目录里的独立 Python 统计（只数数量）与 ② 背靠背对照 | ① 通过，没有任何输出；② 只输出以 `smoke:` 开头的数字行，汇总见下方“冒烟运行的数字”；③ 129 passed，0 failed，1 ignored（就是冒烟测试）；④ 文件数、各类动作数、跨文件重复的调用数、压缩摘要数、系统注入数全部一致，只有命令类动作差 1、总行数差 12，是两次运行之间本会话自己又写了几行 | 冒烟运行读取本机真实会话目录，是经确认的例外（design.md D10）。仓库里只记汇总数字，不含路径和内容 |
+
+### 冒烟运行的数字（任务 3.3，2026-12-11）
+
+只读解析本机 `~/.claude/projects`，只有汇总数字。以后格式变化时拿它作对比基线。
+
+| 项 | 数字 |
+|---|---|
+| 文件 | 主会话 106，子 agent 344（其中 319 个有元信息） |
+| 解析状态 | 完整 450，仅元信息 0，读不了 0 |
+| 轮次 | 用户 2515，命令 132，压缩摘要 118，隐式 9 |
+| 动作 | 读 2977，写 1913，编辑 1644，命令 15516，搜索 1599，MCP 4457，子 agent 407，其他 2745；没有结果的 4 个，标为出错的 801 个 |
+| 文件触达 | 读 2977，写 3557 |
+| 子 agent 父链接 | 带调用标识 319（等于有元信息的个数），带 agent 标识 344 |
+| 跨文件重复 | 轮次的记录标识多出现 881 次，调用标识多出现 10004 次；带有复制历史的会话 24 个 |
+| 诊断 | 总行数 232748；无效行 0；文件内重复的记录、动作、结果都是 0；找不到调用的结果 0；未知类型 0；已知无关类型 132783；系统注入 1033；主会话里的旁支记录 0；缺失时间 0；无效时间 0 |
+| 非人工输入 | 任务通知 373，系统提醒 146，本地命令输出 98，中断提示 38 |
+
+与 design.md 里阶段 2 核查数字的差异：
+
+- 主会话 104 变 106、子 agent 341 变 344：阶段 2 之后本机又产生了新的会话，包括正在进行的这一个。
+- 跨文件重复的调用 7054 变 10004：同一原因。本会话很长，又被续接过，每次续接都会把历史再复制一遍。独立的 Python 统计得到的也是 10004。
+- 用户轮次 2515 比阶段 2 统计的“普通输入 2239”多 276。数据在这期间增长了，但两次统计的口径是否完全一致没有逐条核对，所以这个差值没有被完全解释。四类非人工输入的数量与阶段 2 接近（任务通知 372 对 373、系统提醒 140 对 146、本地命令输出 90 对 98、中断提示 36 对 38），说明标记识别在起作用。
 
 ## 规格一致性
 

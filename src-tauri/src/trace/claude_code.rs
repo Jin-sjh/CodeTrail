@@ -1267,6 +1267,158 @@ mod tests {
         assert!(!root.exists(), "发现不创建任何东西");
     }
 
+    /// 冒烟运行（design.md D10，proposal 验收第 8 条）：只读地解析本机真实的会话目录。
+    ///
+    /// 这是“测试不读用户真实数据”这条项目规则的例外，经用户确认，有三道限制：
+    /// 默认跳过（`#[ignore]`，并且要设 `CODETRAIL_SMOKE=1`）；只打印汇总数字，
+    /// 不打印路径、内容或任何 `Debug` 输出；CI 里不运行。改这里时不要加会带出内容的断言。
+    ///
+    /// 运行：`CODETRAIL_SMOKE=1 cargo test smoke_real_sessions -- --ignored --nocapture`
+    #[test]
+    #[ignore = "读取本机真实会话目录，需要 CODETRAIL_SMOKE=1"]
+    fn smoke_real_sessions() {
+        if std::env::var("CODETRAIL_SMOKE").as_deref() != Ok("1") {
+            return;
+        }
+        let Some(home) = dirs::home_dir() else {
+            println!("smoke: 找不到用户主目录");
+            return;
+        };
+        let files = discover_session_files(&home.join(".claude").join("projects"));
+
+        let (mut main_files, mut subagent_files, mut subagents_with_meta) = (0u32, 0u32, 0u32);
+        let (mut unreadable, mut full) = (0u32, 0u32);
+        let mut metadata_only: BTreeMap<String, u32> = BTreeMap::new();
+        let mut turns: BTreeMap<String, u32> = BTreeMap::new();
+        let mut actions: BTreeMap<ActionKind, u32> = BTreeMap::new();
+        let (mut touches_read, mut touches_write) = (0u32, 0u32);
+        let (mut actions_without_result, mut actions_with_error) = (0u32, 0u32);
+        let (mut sessions_with_copied_history, mut parents_with_call, mut parents_with_agent_id) = (0u32, 0u32, 0u32);
+        let mut total = crate::trace::model::Diagnostics::default();
+        let mut unknown_type_names: HashSet<String> = HashSet::new();
+        let mut record_ids: HashMap<String, u32> = HashMap::new();
+        let mut call_ids: HashMap<String, u32> = HashMap::new();
+        let mut models: HashSet<String> = HashSet::new();
+
+        for file in &files {
+            match &file.kind {
+                SessionKind::Main => main_files += 1,
+                SessionKind::Subagent { meta_path, .. } => {
+                    subagent_files += 1;
+                    subagents_with_meta += u32::from(meta_path.is_some());
+                }
+            }
+            let Ok(session) = parse_session_file(&file.path, &file.kind) else {
+                unreadable += 1;
+                continue;
+            };
+            match &session.status {
+                ParseStatus::Full => full += 1,
+                ParseStatus::MetadataOnly { reason } => *metadata_only.entry(reason.clone()).or_insert(0) += 1,
+            }
+            sessions_with_copied_history += u32::from(session.observed_session_ids.len() > 1);
+            if let Some(parent) = &session.parent {
+                parents_with_call += u32::from(parent.tool_call_id.is_some());
+                parents_with_agent_id += u32::from(parent.agent_id.is_some());
+            }
+            models.extend(session.models.iter().cloned());
+            for turn in &session.turns {
+                *turns.entry(label(&turn.kind)).or_insert(0) += 1;
+                if let Some(id) = &turn.record_id {
+                    *record_ids.entry(id.clone()).or_insert(0) += 1;
+                }
+                for action in &turn.actions {
+                    *actions.entry(action.kind).or_insert(0) += 1;
+                    *call_ids.entry(action.call_id.clone()).or_insert(0) += 1;
+                    actions_without_result += u32::from(action.completed_at_ms.is_none() && action.output.is_none());
+                    actions_with_error += u32::from(action.is_error == Some(true));
+                    for touch in &action.file_touches {
+                        match touch.access {
+                            FileAccess::Read => touches_read += 1,
+                            FileAccess::Write => touches_write += 1,
+                        }
+                    }
+                }
+            }
+            let d = &session.diagnostics;
+            total.lines_total += d.lines_total;
+            total.lines_invalid_json += d.lines_invalid_json;
+            total.records_duplicate += d.records_duplicate;
+            total.actions_duplicate += d.actions_duplicate;
+            total.results_duplicate += d.results_duplicate;
+            total.results_without_call += d.results_without_call;
+            total.records_ignored_type += d.records_ignored_type;
+            total.records_meta += d.records_meta;
+            total.records_sidechain_in_main += d.records_sidechain_in_main;
+            total.timestamps_missing += d.timestamps_missing;
+            total.timestamps_invalid += d.timestamps_invalid;
+            for (name, count) in &d.records_unknown_type {
+                unknown_type_names.insert(name.clone());
+                *total.records_unknown_type.entry("total".to_string()).or_insert(0) += count;
+            }
+            for (marker, count) in &d.records_non_human_input {
+                *total.records_non_human_input.entry(marker.clone()).or_insert(0) += count;
+            }
+        }
+
+        // 同一个标识出现在多个文件里的多余次数：出现总数减去不同标识的个数
+        let repeats = |ids: &HashMap<String, u32>| ids.values().sum::<u32>() - ids.len() as u32;
+        let unknown_total = total.records_unknown_type.get("total").copied().unwrap_or(0);
+
+        println!("smoke: files main={main_files} subagent={subagent_files} subagent_with_meta={subagents_with_meta}");
+        println!("smoke: status full={full} unreadable={unreadable}");
+        for (reason, count) in &metadata_only {
+            // reason 是解析器自己的常量，不是文件内容
+            println!("smoke: status metadata_only[{reason}]={count}");
+        }
+        for (kind, count) in &turns {
+            println!("smoke: turns {kind}={count}");
+        }
+        for (kind, count) in &actions {
+            println!("smoke: actions {}={count}", label(kind));
+        }
+        println!("smoke: actions without_result={actions_without_result} with_error={actions_with_error}");
+        println!("smoke: file_touches read={touches_read} write={touches_write}");
+        println!("smoke: models distinct={}", models.len());
+        println!("smoke: sessions_with_copied_history={sessions_with_copied_history}");
+        println!("smoke: subagent parents with_tool_call_id={parents_with_call} with_agent_id={parents_with_agent_id}");
+        println!(
+            "smoke: cross_file repeated_turn_record_ids={} repeated_call_ids={}",
+            repeats(&record_ids),
+            repeats(&call_ids)
+        );
+        println!(
+            "smoke: diag lines_total={} lines_invalid_json={} records_duplicate={} actions_duplicate={} results_duplicate={} results_without_call={}",
+            total.lines_total,
+            total.lines_invalid_json,
+            total.records_duplicate,
+            total.actions_duplicate,
+            total.results_duplicate,
+            total.results_without_call
+        );
+        println!(
+            "smoke: diag records_ignored_type={} records_meta={} records_sidechain_in_main={} timestamps_missing={} timestamps_invalid={}",
+            total.records_ignored_type,
+            total.records_meta,
+            total.records_sidechain_in_main,
+            total.timestamps_missing,
+            total.timestamps_invalid
+        );
+        println!(
+            "smoke: diag records_unknown_type total={unknown_total} distinct_names={}",
+            unknown_type_names.len()
+        );
+        for (marker, count) in &total.records_non_human_input {
+            // marker 是解析器自己的常量
+            println!("smoke: diag non_human_input[{marker}]={count}");
+        }
+    }
+
+    /// 枚举值序列化后的名字，只给冒烟运行的汇总用。
+    fn label<T: serde::Serialize>(value: &T) -> String {
+        serde_json::to_value(value).unwrap().as_str().unwrap().to_string()
+    }
+
     #[test]
     fn user_text_joins_text_blocks_and_counts_images() {
         let session = main_session();

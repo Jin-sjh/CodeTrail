@@ -167,7 +167,7 @@
   - Verify: `cargo test … trace::claude_code::discover` 通过，覆盖“主会话与子 agent 都被列出”：1 个主会话加 3 个子 agent，元信息路径分别指向 `.meta.json`、`.json` 和空；无关文件不出现；根目录不存在时返回空列表。
   - Depends on: 3.1
 
-- [ ] 3.3 冒烟运行
+- [x] 3.3 冒烟运行
   - Files: `src-tauri/src/trace/claude_code.rs`（`#[cfg(test)]` 里的 `smoke` 测试）
   - Steps:
     - 按 D10 写一个 `#[ignore]` 测试，没有 `CODETRAIL_SMOKE=1` 就直接返回。
