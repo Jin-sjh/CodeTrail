@@ -5,15 +5,15 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 6 R3 已归档）
-- 分支：main。PR #3 已于 2026-12-11 00:11 由用户合并（合并提交 087837a，只含到 37a0ad3）；之后推到 `feat/r3-file-access-scope` 的 6 个提交（407caa0 至 cea4e9a，含 I-004 修复）不在 main，需另开 PR，描述草稿 `.viberigor/changes/archive/2026-12-11-restrict-file-access-and-mask-secrets/pr-followup-description.md`
-- 当前阶段与步骤：R3 已归档（PR #3 已合并，main 上合并提交的 CI 三平台通过；R3 收尾文档与 I-004 修复待新 PR 合并；真实窗口手动验证未做）；下一个任务回到阶段 1。R1、R6、R7、R3 已完成；待做：R2（需确认 CodeBuddy 真实目录）、R4、R5、R5b、R8；需求来源 `.viberigor/artifacts/project/requirements/optimization-requirements-v1.md`
-- 当前需求及其目录：无；R3 已归档到 `.viberigor/changes/archive/2026-12-11-restrict-file-access-and-mask-secrets/`，R7 在 `.viberigor/changes/archive/2026-12-08-add-frontend-tests-and-ci/`
-- 本任务起点提交与最近一次提交：无活跃任务；R3 起点 `4f8cea7`，最近一次见 `git log`
-- 阻塞与所需输入：无。待你处理：从 `feat/r3-file-access-scope` 开新 PR 到 main 并合并、本机手动验证 R3；范围外问题 I-002 至 I-005 暂缓
+- 活跃执行段：执行段 8（v2 N1+N3：add-trace-model-and-claude-code-parser）
+- 分支：main（PR #1 至 #4 全部已合并，main 在 3fe0919，CI 三平台通过）
+- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 1 已确认，下一步阶段 2。R3、I-004 已合并；真实窗口手动验证未做
+- 当前需求及其目录：`.viberigor/changes/add-trace-model-and-claude-code-parser/`（需求来源 `.viberigor/artifacts/project/requirements/product-requirements-v2.md` 的 N1、N3）
+- 本任务起点提交与最近一次提交：起点 3fe0919；最近一次见 `git log`
+- 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005 暂缓
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：等待下一个任务（R3 的“预防”4 条已于 2026-12-11 写入项目规则）
+- 下一动作：用户确认提案后进入阶段 2（design.md 与规格变更）
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -166,6 +166,18 @@
 |---|---|---|---|---|---|---|
 | S7-1 | 根因 | 确认 Vite 监听 `src-tauri/target` 下被锁定的 `.dll` | 主执行者（调试） | 已完成 | `vite.config.ts` 无 `server.watch.ignored`，Vite 默认监听整个项目根；错误路径即 `src-tauri/target/.../code_trail.dll`；对照 Tauri 官方 Vite 指南，模板在 `server.watch.ignored` 里忽略 `**/src-tauri/**` | 无 |
 | S7-2 | 修复与验证 | `vite.config.ts` 加 `watch.ignored`；实际启动 `npm run tauri dev` | 主执行者 | 已完成 | 修复后应用进程 `code-trail.exe` 运行数分钟无 `EBUSY`；`npm run lint` 0 问题、`npm test` 19 passed、`npm run build` 通过；本问题没有自动化回归测试（开发服务器配置，验证靠实际启动） | 无 |
+
+## 执行段 8
+
+- 类型：任务（v2 N1 统一 Trace 数据模型 + N3 Claude Code 会话解析，不建库），等级 L3
+- 开始时间：2026-12-11；起点提交 3fe0919
+- 结束时间：待定
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S8-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`；只读核查本机 Claude Code 记录结构（只统计字段名与数量，不输出内容）；用户决定：本任务不建库、会话项目取首个 `cwd`；`proposal.md` 已写，用户 2026-12-11 确认 | 阶段 2 |
 
 ## 安装结果
 
