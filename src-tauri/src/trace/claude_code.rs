@@ -4,7 +4,7 @@
 //! 不中断解析。改动分类规则、工具到类型的映射或文件触达规则时，把 `PARSER_VERSION` 加 1。
 
 use super::model::{
-    Action, ActionKind, FileTouch, ParserInfo, SourceKind, SourceRef, TraceSession, Turn, TurnKind,
+    Action, ActionKind, FileAccess, FileTouch, ParserInfo, SourceKind, SourceRef, TraceSession, Turn, TurnKind,
 };
 use super::time::{parse_timestamp_ms, TimestampParse};
 use serde_json::{Map, Value};
@@ -444,8 +444,22 @@ fn result_output(content: Option<&Value>) -> (Option<String>, bool) {
 }
 
 /// 文件工具按参数里的路径产生文件触达（design.md D5）。
-fn file_touches(_tool_name: &str, _input: &Value) -> Vec<FileTouch> {
-    Vec::new()
+/// 路径取参数里的字符串原样；参数缺失、为空或类型不对时不产生触达。
+/// 命令、搜索等工具不推断它们碰了哪些文件。
+fn file_touches(tool_name: &str, input: &Value) -> Vec<FileTouch> {
+    let (path_keys, access): (&[&str], FileAccess) = match tool_name {
+        "Read" => (&["file_path"], FileAccess::Read),
+        "Write" => (&["file_path", "path"], FileAccess::Write),
+        "Edit" | "MultiEdit" => (&["file_path"], FileAccess::Write),
+        "NotebookEdit" => (&["notebook_path"], FileAccess::Write),
+        _ => return Vec::new(),
+    };
+    path_keys
+        .iter()
+        .find_map(|key| input.get(key).and_then(Value::as_str).filter(|path| !path.is_empty()))
+        .map(|path| FileTouch { path: path.to_string(), access })
+        .into_iter()
+        .collect()
 }
 
 fn str_field<'a>(record: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -472,7 +486,7 @@ fn blocks(content: Option<&Value>) -> impl Iterator<Item = &Map<String, Value>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trace::model::{ParseStatus, SCHEMA_VERSION};
+    use crate::trace::model::{FileAccess, ParseStatus, SCHEMA_VERSION};
     use std::collections::BTreeMap;
 
     /// fixture 里的时间从 2026-03-01T10:00:00.000Z 起，每条记录加 1 秒。
@@ -768,6 +782,103 @@ mod tests {
         assert_eq!(notebook.output.as_deref(), Some("单元格已更新\n共 1 处"));
         assert!(notebook.output_has_non_text);
         assert!(!action(&session, "call-edit-1").output_has_non_text);
+    }
+
+    fn touches(session: &TraceSession, call_id: &str) -> Vec<(String, FileAccess)> {
+        action(session, call_id)
+            .file_touches
+            .iter()
+            .map(|touch| (touch.path.clone(), touch.access))
+            .collect()
+    }
+
+    fn one(path: &str, access: FileAccess) -> Vec<(String, FileAccess)> {
+        vec![(path.to_string(), access)]
+    }
+
+    #[test]
+    fn read_yields_a_read_touch() {
+        let session = main_session();
+        assert_eq!(
+            touches(&session, "call-read-1"),
+            one(r"C:\work\demo\config.toml", FileAccess::Read)
+        );
+    }
+
+    // 规格「写工具使用另一种参数名」
+    #[test]
+    fn write_accepts_the_alternative_path_parameter() {
+        let session = main_session();
+        assert_eq!(
+            touches(&session, "call-write-1"),
+            one(r"C:\work\demo\out\new.toml", FileAccess::Write)
+        );
+        // 两个参数都有时以 file_path 为准
+        let both = serde_json::json!({ "file_path": "/home/demo/a.txt", "path": "/home/demo/b.txt" });
+        assert_eq!(file_touches("Write", &both)[0].path, "/home/demo/a.txt");
+    }
+
+    // 规格「两种编辑参数写法」和 trace-model「编辑产生写触达」
+    #[test]
+    fn both_edit_parameter_styles_yield_a_write_touch() {
+        let session = main_session();
+        assert_eq!(
+            touches(&session, "call-edit-1"),
+            one(r"C:\work\demo\config.toml", FileAccess::Write)
+        );
+        let old_style = action(&session, "call-edit-1");
+        assert_eq!(old_style.input["old_string"], "demo");
+        assert_eq!(old_style.input["new_string"], "demo2");
+        let new_style = action(&session, "call-edit-2");
+        assert_eq!(new_style.input["old_text"], "甲");
+        assert_eq!(new_style.input["new_text"], "乙");
+        assert_eq!(new_style.file_touches.len(), 1);
+        assert_eq!(new_style.file_touches[0].access, FileAccess::Write);
+    }
+
+    // 规格「项目目录之外的文件」
+    #[test]
+    fn a_file_outside_the_project_is_still_touched() {
+        let session = main_session();
+        assert_eq!(session.project_path.as_deref(), Some(r"C:\work\demo"));
+        assert_eq!(
+            touches(&session, "call-edit-2"),
+            one(r"D:\shared\outside.md", FileAccess::Write)
+        );
+    }
+
+    // 规格「多处编辑和笔记本编辑」
+    #[test]
+    fn multi_edit_and_notebook_edit_yield_write_touches() {
+        let session = main_session();
+        assert_eq!(
+            touches(&session, "call-multi-1"),
+            one("/home/demo/proj/lib.rs", FileAccess::Write)
+        );
+        assert_eq!(
+            touches(&session, "call-nb-1"),
+            one("/home/demo/proj/analysis.ipynb", FileAccess::Write)
+        );
+    }
+
+    // 规格「命令不推断文件」
+    #[test]
+    fn non_file_tools_yield_no_touch() {
+        let session = main_session();
+        // 命令里出现了文件路径，搜索给了目录，未知工具带着 file_path 参数
+        for call_id in ["call-bash-1", "call-grep-1", "call-mcp-1", "call-agent-1", "call-other-1"] {
+            assert!(touches(&session, call_id).is_empty(), "{call_id} 不应有文件触达");
+        }
+    }
+
+    #[test]
+    fn missing_or_mistyped_path_yields_no_touch() {
+        use serde_json::json;
+        assert!(file_touches("Read", &json!({})).is_empty());
+        assert!(file_touches("Read", &json!({ "file_path": 42 })).is_empty());
+        assert!(file_touches("Read", &json!({ "file_path": "" })).is_empty());
+        assert!(file_touches("Edit", &json!(null)).is_empty());
+        assert!(file_touches("Read", &json!({ "path": "/home/demo/a.txt" })).is_empty(), "path 只是写工具的别名");
     }
 
     #[test]

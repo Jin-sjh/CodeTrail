@@ -16,6 +16,7 @@
 | 2.1 | Python 逐行 `json.loads`；`grep -c` 检查本机用户目录名、账号名、组织名和真实项目名（具体字样不写进仓库） | 47 行，只有第 10 行不是合法 JSON（有意为之）；grep 计数 0 | fixture 全部手写、虚构（路径 `C:workdemo`、`/home/demo/proj`，会话标识 `demo-session-0001`）。写之前又做了一次只读核查，只取记录类型名、字段名和数量（24 种类型、`custom-title` 的字段是 `customTitle`、工具结果的内容是字符串或块数组），不读内容 |
 | 2.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 13 passed，0 failed；clippy 7 个警告，与基线相同 | 先写测试加空实现（不读任何行）：13 个里 12 个失败；`sidechain_records_in_a_main_file_are_left_out` 是“不得发生”类测试，空实现下就通过。接上逐行处理后全部通过。本任务里动作只有调用标识、工具名和参数，类型、去重、结果、文件触达、时间留给 2.3–2.5 |
 | 2.3 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 21 passed，0 failed；clippy 7 个警告，与基线相同 | 先加 8 个测试：7 个失败，`unknown_tool_is_other_and_keeps_name_and_input` 在占位实现（类型恒为 `other`）下就通过，它的把关由 `tools_map_to_action_kinds` 里的另外 10 个类型间接完成。实现后全部通过。动作的开始和完成时间也在这一步填了，比任务清单写的早（原定 2.5）。补丁脚本一度把 `"
+| 2.4 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 28 passed，0 failed；clippy 7 个警告，与基线相同 | 先加 7 个测试：5 个失败；`non_file_tools_yield_no_touch` 和 `missing_or_mistyped_path_yields_no_touch` 是“不得发生”类测试，占位实现（恒返回空）下就通过，2.6 的改坏复核不覆盖它们，它们防的是以后有人给命令或未知工具加上路径推断。实现后全部通过 |
 "` 写成字符串里的真换行，已用编辑工具改回，行为不变 |
 
 ## 规格一致性

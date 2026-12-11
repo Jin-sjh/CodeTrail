@@ -109,7 +109,7 @@
     - 诊断里的 `actions_duplicate`、`results_duplicate`、`results_without_call` 计数与 fixture 一致
   - Depends on: 2.2
 
-- [ ] 2.4 文件触达
+- [x] 2.4 文件触达
   - Files: `src-tauri/src/trace/claude_code.rs`
   - Steps:
     - 先写会失败的测试。
