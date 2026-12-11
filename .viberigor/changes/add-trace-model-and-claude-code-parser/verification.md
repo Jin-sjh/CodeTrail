@@ -1,0 +1,65 @@
+# 验证记录：add-trace-model-and-claude-code-parser
+
+任务起点提交：a545325
+
+## 任务验证
+
+每个任务完成时追加一行。只有这里有通过记录的任务才能在 `tasks.md` 里打勾。
+
+| 任务 | 运行的命令或检查 | 结果 | 备注 |
+|---|---|---|---|
+| 基线 | `cargo clippy --manifest-path src-tauri/Cargo.toml`；`cargo test --manifest-path src-tauri/Cargo.toml` | clippy 7 个警告（全在 bin）；76 passed，0 failed，0 ignored | 改动前在 a545325 上运行，作为“不新增警告”和“原有测试不受影响”的对照 |
+| 1.1 | `cargo check --manifest-path src-tauri/Cargo.toml`；`git diff src-tauri/Cargo.lock`；`cargo audit --version` | check 退出码 0；`Cargo.lock` 只在 `code-trail` 的依赖列表里多一行 `"chrono"`，没有新的 `[[package]]`；`cargo audit` 未运行 | 本机没有安装 `cargo audit`（`error: no such command`）。check 有一条 `unused dependency chrono` 的清单警告，1.2 用上后消失 |
+
+## 规格一致性
+
+<`vr-spec-verify` 的汇总表、问题清单和结论。CRITICAL 写明如何修复；WARNING 写明已修复或留待用户确认的理由。检查不可用而改为手工检查时在这里注明。>
+
+## 回归验证
+
+失败项逐个对照测试基线，标明是新增还是历史遗留。
+
+| 类别 | 命令 | 结果 | 新增失败 | 历史遗留 |
+|---|---|---|---|---|
+| 静态检查 | | | | |
+| 单元 | | | | |
+| 集成 | | | | |
+| 兼容性回归 | | | | |
+| 端到端 | | | | |
+| 性能与安全 | | | | |
+
+没有运行的类别写明原因。
+
+## 审查
+
+| 意见 | 来源 | 处理 |
+|---|---|---|
+
+## QA
+
+<实测的路径和结果。没有浏览器工具时写“未做真实浏览器验证”，并写明用什么代替。>
+
+## 验收条件
+
+对应 `proposal.md` 的验收条件，逐条给出证据。
+
+| 验收条件 | 证据（测试名、命令输出或可观察结果） | 结论 |
+|---|---|---|
+
+## 未覆盖的范围
+
+<没有验证到的行为、环境或数据，以及原因。>
+
+## 交付
+
+变更说明：<项目没有 CHANGELOG 时写在这里；有的话写“见 CHANGELOG”。>
+
+| 步骤 | 状态 | 链接或说明 |
+|---|---|---|
+| 正式规格已同步 | | |
+| PR | | |
+| 合并 | | |
+| 发布 | | |
+| 发布后验证 | | |
+
+本任务记下的范围外问题：<问题清单里的编号和当前状态；没有时写“无”。>

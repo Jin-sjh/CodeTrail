@@ -10,7 +10,7 @@
 
 ## 1. 模型、时间与 schema 文档（CP1）
 
-- [ ] 1.1 记录回归起点，加 `chrono` 依赖和空的 `trace` 模块
+- [x] 1.1 记录回归起点，加 `chrono` 依赖和空的 `trace` 模块
   - Files: `src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/src/main.rs`（只加 `mod trace;`）、`src-tauri/src/trace/mod.rs`（新增）
   - Steps:
     - 改动前运行 `cargo clippy …` 和 `cargo test …`，把警告数和测试数记进 `verification.md` 作为基线。

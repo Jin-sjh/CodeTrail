@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 // 路径范围校验与密钥遮蔽
 mod security;
+mod trace;
 
 // ── 数据结构 ─────────────────────────────────
 
