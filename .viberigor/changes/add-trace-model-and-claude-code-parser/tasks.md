@@ -188,7 +188,7 @@
   - No test needed: 文档。
   - Depends on: 1.4
 
-- [ ] 4.2 本需求的集成检查
+- [x] 4.2 本需求的集成检查
   - Files: `.viberigor/changes/add-trace-model-and-claude-code-parser/verification.md`
   - Steps: 逐条对照 proposal 的 9 条验收，每条写出依据：哪个测试名或命令，以及结果。
   - Verify:

@@ -23,6 +23,7 @@
 | 3.2 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；运行后检查临时目录 | 42 passed，0 failed；clippy 7 个警告，与基线相同；测试通过后临时目录里没有残留的 `codetrail-trace-*` | 先加 3 个测试加空实现：2 个失败；`discover_on_a_missing_root_is_empty` 在空实现下就通过，属约束类测试。测试把 fixture 复制进系统临时目录下的唯一子目录，再放入 5 个不该被列出的文件（非 jsonl、层级不对、不在 `subagents` 下、不以 `agent-` 开头）。失败的那次运行留下 2 个临时目录，已手工删除 |
 | 3.3 | ① `cargo test … smoke_real_sessions -- --ignored --nocapture`（不设环境变量）；② 同一命令前加 `CODETRAIL_SMOKE=1`；③ `cargo test …`（全量）；④ 临时目录里的独立 Python 统计（只数数量）与 ② 背靠背对照 | ① 通过，没有任何输出；② 只输出以 `smoke:` 开头的数字行，汇总见下方“冒烟运行的数字”；③ 129 passed，0 failed，1 ignored（就是冒烟测试）；④ 文件数、各类动作数、跨文件重复的调用数、压缩摘要数、系统注入数全部一致，只有命令类动作差 1、总行数差 12，是两次运行之间本会话自己又写了几行 | 冒烟运行读取本机真实会话目录，是经确认的例外（design.md D10）。仓库里只记汇总数字，不含路径和内容 |
 | 4.1 | 脚本核对：`model.rs` 的每个公开类型名和常量名是否出现在 `domain-model.md`；`node .claude/skills/vr-onboard/scripts/manifest.mjs record .viberigor/README.md` | 14 个名字全部出现；README 的哈希已重新登记（输出 `recorded`） | 术语表新增“统一 Trace 模型（v2）”一节，写明“会话”“动作”“时间”与现有统计口径的区别。`.viberigor/README.md` 的索引加了 `trace-schema.md`（任务清单里没有列这个文件，是 1.4 留下的） |
+| 4.2 | `cargo test --manifest-path src-tauri/Cargo.toml`；`cargo clippy …`；`git diff --stat a545325..HEAD -- src package.json package-lock.json`；逐条填“验收条件”表并用脚本核对表中引用的 19 个测试名都存在 | 129 passed，0 failed，1 ignored；clippy 7 个警告，与基线相同；前端路径的差异为空；9 条验收里 8 条满足，第 9 条的 Rust 部分满足、前端三条命令留到阶段 5；第 8 条有一处措辞待用户确认 | 见下方“验收条件” |
 
 ### 冒烟运行的数字（任务 3.3，2026-12-11）
 
@@ -80,6 +81,15 @@
 
 | 验收条件 | 证据（测试名、命令输出或可观察结果） | 结论 |
 |---|---|---|
+| 1 模型说明文档 | `.viberigor/artifacts/project/architecture/trace-schema.md`：6 个概念、每个字段的含义与可空性、`schema_version` 与 `parser.version`、兼容规则、OTel 对照表（含未对齐项及原因）、跨文件去重规则。任务 1.4 的脚本核对：代码的 63 个字段全部在文档里 | 满足 |
+| 2 版本号可读取并出现在 JSON 里 | 常量 `trace::model::SCHEMA_VERSION`；测试 `trace::model::tests::serialized_session_carries_schema_and_parser_version` | 满足 |
+| 3 虚构 fixture 与解析结果 | fixture：`src-tauri/tests/fixtures/claude_code/main/demo-session-0001.jsonl` 及其 `subagents/` 下 3 个子 agent。测试：`turns_are_split_by_user_input`（轮次数与类型）、`tools_map_to_action_kinds`（读、写、编辑、命令、MCP、子 agent、其他）、`read_yields_a_read_touch` 等 7 个文件触达测试（路径与方向）、`result_is_backfilled_into_its_call` 与 `turns_carry_start_and_end_times`（时间）、`a_broken_line_is_skipped_and_counted`（坏行与未知类型）、`subagent_links_to_the_parent_call`（子 agent） | 满足 |
+| 4 中途改变工作目录 | `project_is_the_first_working_directory`、`a_file_outside_the_project_is_still_touched` | 满足 |
+| 5 缺失字段为空 | `trace::model::tests::missing_fields_serialize_as_null_not_defaults`、`missing_error_flag_stays_empty`、`missing_and_invalid_timestamps_are_counted_separately`、`a_call_without_result_has_empty_outcome`；fixture 第 3 行没有分支，第 43 行没有时间 | 满足 |
+| 6 降级与单行损坏 | `unrecognised_file_degrades_to_metadata_only`、`empty_file_degrades_to_metadata_only`、`a_broken_line_is_skipped_and_counted`、`unreadable_file_is_the_only_error` | 满足 |
+| 7 解析器版本与溯源引用 | `session_level_fields`（解析器名与版本）、`actions_carry_provenance`（文件路径加行号、记录标识、原始会话标识）、`turns_are_split_by_user_input`（轮次的行号） | 满足 |
+| 8 只读冒烟运行 | 任务 3.3：`CODETRAIL_SMOKE=1 cargo test … smoke_real_sessions -- --ignored --nocapture`，450 个文件全部完整解析，降级 0 个，各类动作数见“冒烟运行的数字”；输出只有数字。**需要用户确认的一点**：验收写的是“结果不进入仓库”，而任务清单和 design.md 的 Risks 要求把数字留作对比基线。本记录里只放了汇总数字，没有路径和内容；如果汇总数字也不该进仓库，删掉“冒烟运行的数字”一节即可 | 满足，一处待确认 |
+| 9 回归 | `cargo test --manifest-path src-tauri/Cargo.toml`：129 passed，0 failed，1 ignored（冒烟测试）；原有 76 个都在其中，新增 53 个。`cargo clippy …`：7 个警告，与基线相同，`trace` 下没有警告。`git diff --stat a545325..HEAD -- src package.json package-lock.json` 为空，前端没有改动；`npm run lint`、`npm test`、`npm run build` 按流程在阶段 5 运行 | Rust 部分满足；前端三条命令待阶段 5 |
 
 ## 未覆盖的范围
 
