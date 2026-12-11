@@ -4,7 +4,7 @@
 //! 不中断解析。改动分类规则、工具到类型的映射或文件触达规则时，把 `PARSER_VERSION` 加 1。
 
 use super::model::{
-    Action, ActionKind, FileAccess, FileTouch, ParseStatus, ParserInfo, SourceKind, SourceRef, TraceSession, Turn, TurnKind,
+    Action, ActionKind, FileAccess, FileTouch, ParentLink, ParseStatus, ParserInfo, SourceKind, SourceRef, TraceSession, Turn, TurnKind,
 };
 use super::time::{parse_timestamp_ms, TimestampParse};
 use serde_json::{Map, Value};
@@ -77,7 +77,7 @@ pub fn parse_session_file(path: &Path, kind: &SessionKind) -> io::Result<TraceSe
         matches!(kind, SessionKind::Main),
     );
     if bytes.is_empty() {
-        return Ok(parser.finish(Some("empty")));
+        return Ok(parser.finish(kind, Some("empty")));
     }
     let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
     // 文件以换行结尾时，最后一段是空的，不算一行
@@ -87,7 +87,7 @@ pub fn parse_session_file(path: &Path, kind: &SessionKind) -> io::Result<TraceSe
     for (index, raw) in lines.iter().enumerate() {
         parser.line(index as u32 + 1, raw);
     }
-    Ok(parser.finish(None))
+    Ok(parser.finish(kind, None))
 }
 
 /// 正在处理的那条记录里，轮次和动作都要用到的几个值。
@@ -114,6 +114,8 @@ struct Parser {
     calls_with_result: HashSet<String>,
     /// 见到过的对话记录数（design.md D3 第 5、7、8、9 类）。为 0 时降级
     conversation_records: u32,
+    /// 第一条带 agent 标识的记录里的值；子 agent 文件的每条记录都带着它
+    agent_id: Option<String>,
 }
 
 impl Parser {
@@ -134,11 +136,22 @@ impl Parser {
             actions_by_call: HashMap::new(),
             calls_with_result: HashSet::new(),
             conversation_records: 0,
+            agent_id: None,
         }
     }
 
     /// 收尾。文件为空或没有任何对话记录时降级为“仅元信息”（design.md D7）。
-    fn finish(mut self, degraded: Option<&str>) -> TraceSession {
+    fn finish(mut self, kind: &SessionKind, degraded: Option<&str>) -> TraceSession {
+        if let SessionKind::Subagent { parent_session_id, meta_path } = kind {
+            let meta = meta_path.as_deref().and_then(read_subagent_meta);
+            let meta_field = |key: &str| meta.as_ref().and_then(|m| str_field(m, key)).map(str::to_string);
+            self.session.parent = Some(ParentLink {
+                session_id: parent_session_id.clone(),
+                tool_call_id: meta_field("toolUseId"),
+                agent_id: self.agent_id.take(),
+                agent_type: meta_field("agentType"),
+            });
+        }
         let reason = degraded.or((self.conversation_records == 0).then_some("no_conversation_records"));
         if let Some(reason) = reason {
             self.session.turns.clear();
@@ -194,6 +207,9 @@ impl Parser {
         }
         if self.session.git_branch.is_none() {
             self.session.git_branch = non_empty_field(&record, "gitBranch");
+        }
+        if self.agent_id.is_none() {
+            self.agent_id = non_empty_field(&record, "agentId");
         }
 
         // 4. 标题、已知的非对话类型、不认识的类型
@@ -491,6 +507,15 @@ fn file_touches(tool_name: &str, input: &Value) -> Vec<FileTouch> {
         .collect()
 }
 
+/// 子 agent 文件旁的元信息。读不到或不是 JSON 对象时当作没有，不报错。
+fn read_subagent_meta(path: &Path) -> Option<Map<String, Value>> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(meta)) => Some(meta),
+        _ => None,
+    }
+}
+
 fn str_field<'a>(record: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     record.get(key).and_then(Value::as_str)
 }
@@ -515,7 +540,7 @@ fn blocks(content: Option<&Value>) -> impl Iterator<Item = &Map<String, Value>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trace::model::{FileAccess, ParseStatus, SCHEMA_VERSION};
+    use crate::trace::model::SCHEMA_VERSION;
     use std::collections::BTreeMap;
 
     /// fixture 里的时间从 2026-03-01T10:00:00.000Z 起，每条记录加 1 秒。
@@ -997,6 +1022,93 @@ mod tests {
     fn unreadable_file_is_the_only_error() {
         let result = parse_session_file(&fixture("degraded/does-not-exist.jsonl"), &SessionKind::Main);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    const SUBAGENTS: &str = "main/demo-session-0001/subagents";
+
+    fn subagent(name: &str, meta: Option<&str>) -> TraceSession {
+        let kind = SessionKind::Subagent {
+            parent_session_id: "demo-session-0001".to_string(),
+            meta_path: meta.map(|file| fixture(SUBAGENTS).join(file)),
+        };
+        parse_session_file(&fixture(SUBAGENTS).join(name), &kind).unwrap()
+    }
+
+    // 规格「子 agent 与父调用关联」
+    #[test]
+    fn subagent_links_to_the_parent_call() {
+        let session = subagent("agent-a1.jsonl", Some("agent-a1.meta.json"));
+        assert_eq!(
+            session.parent,
+            Some(ParentLink {
+                session_id: "demo-session-0001".to_string(),
+                tool_call_id: Some("call-agent-1".to_string()),
+                agent_id: Some("a1".to_string()),
+                agent_type: Some("Explore".to_string()),
+            })
+        );
+        // 父链接里的调用标识就是父会话里那个子 agent 动作
+        let parent = main_session();
+        let spawn = action(&parent, "call-agent-1");
+        assert_eq!(spawn.kind, ActionKind::Subagent);
+        assert_eq!(session.parent.as_ref().unwrap().session_id, parent.source_session_id);
+    }
+
+    #[test]
+    fn subagent_file_parses_as_its_own_session() {
+        let session = subagent("agent-a1.jsonl", Some("agent-a1.meta.json"));
+        assert_eq!(session.status, ParseStatus::Full);
+        assert_eq!(session.source_session_id, "agent-a1");
+        assert_eq!(session.observed_session_ids, vec!["demo-session-0001"]);
+        // 子 agent 文件里的旁支标记是正常的
+        assert_eq!(session.diagnostics.records_sidechain_in_main, 0);
+        assert_eq!(session.turns.len(), 1);
+        let turn = &session.turns[0];
+        assert_eq!(turn.kind, TurnKind::User);
+        assert_eq!(turn.assistant_text.as_deref(), Some("README 只有一个标题。"));
+        assert_eq!(
+            touches(&session, "call-sa1-read"),
+            one("/home/demo/proj/README.md", FileAccess::Read)
+        );
+        assert_eq!(action(&session, "call-sa1-read").output.as_deref(), Some("# 演示"));
+    }
+
+    #[test]
+    fn subagent_meta_with_the_other_file_name() {
+        let session = subagent("agent-a2.jsonl", Some("agent-a2.json"));
+        let parent = session.parent.unwrap();
+        assert_eq!(parent.tool_call_id.as_deref(), Some("call-agent-2"));
+        assert_eq!(parent.agent_type.as_deref(), Some("general-purpose"));
+        assert_eq!(parent.agent_id.as_deref(), Some("a2"));
+    }
+
+    // 规格「没有元信息」
+    #[test]
+    fn subagent_without_meta_still_parses() {
+        let session = subagent("agent-a3.jsonl", None);
+        assert_eq!(
+            session.parent,
+            Some(ParentLink {
+                session_id: "demo-session-0001".to_string(),
+                tool_call_id: None,
+                agent_id: Some("a3".to_string()),
+                agent_type: None,
+            })
+        );
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.turns[0].assistant_text.as_deref(), Some("没有发现拼写问题。"));
+    }
+
+    #[test]
+    fn unreadable_subagent_meta_is_not_an_error() {
+        // 元信息文件不存在，或不是 JSON 对象
+        for meta in ["agent-missing.meta.json", "agent-a3.jsonl"] {
+            let session = subagent("agent-a3.jsonl", Some(meta));
+            let parent = session.parent.unwrap();
+            assert_eq!(parent.tool_call_id, None, "{meta}");
+            assert_eq!(parent.agent_type, None, "{meta}");
+            assert_eq!(session.turns.len(), 1);
+        }
     }
 
     #[test]

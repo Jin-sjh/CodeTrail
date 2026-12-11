@@ -19,6 +19,7 @@
 | 2.4 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …` | 28 passed，0 failed；clippy 7 个警告，与基线相同 | 先加 7 个测试：5 个失败；`non_file_tools_yield_no_touch` 和 `missing_or_mistyped_path_yields_no_touch` 是“不得发生”类测试，占位实现（恒返回空）下就通过，2.6 的改坏复核不覆盖它们，它们防的是以后有人给命令或未知工具加上路径推断。实现后全部通过 |
 | 2.5 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；`cargo test …`（全量） | 34 passed，0 failed；clippy 7 个警告，与基线相同；全量 121 passed（原有 76 加新增 45），0 failed | 先加 6 个测试和 2 个降级 fixture（0 字节文件、只有标题和未知类型的文件）：5 个失败；`unreadable_file_is_the_only_error` 在实现前就通过（读文件失败本来就返回错误），属约束类测试。补丁脚本第一次因反斜杠转义没匹配上，断言在写入前拦下，文件未被改动；含反斜杠的那一处改用编辑工具 |
 | 2.6 | 逐个临时改坏 `claude_code.rs` 后运行 `cargo test … trace::claude_code`，每次用 `git checkout` 还原 | 改坏 1（非人工输入当成普通输入）：10 个测试失败；改坏 2（去掉“第一条结果生效”的提前返回）：1 个失败（`first_result_wins_and_later_ones_are_counted`）；改坏 3（`Write` 不再识别 `path`）：1 个失败（`write_accepts_the_alternative_path_parameter`）；还原后 34 passed，`git status` 干净 | 改坏 2 和 3 各只有 1 个测试把关，属预期：每条行为对应一个场景 |
+| 3.1 | `cargo test --manifest-path src-tauri/Cargo.toml trace::claude_code`；`cargo clippy …`；fixture 的 `grep -rc` 真实名字检查 | 39 passed，0 failed；clippy 7 个警告，与基线相同；5 个子 agent fixture 文件的 grep 计数都是 0 | 先加 5 个测试和 fixture（a1 带 `.meta.json`，a2 带 `.json`，a3 没有元信息）：4 个失败；`subagent_file_parses_as_its_own_session` 在实现前就通过，因为解析本身不依赖父链接。实现后全部通过。子 agent 会话的 `source_session_id` 取文件名主干（如 `agent-a1`），文件内记录的会话标识是父会话的，体现在 `observed_session_ids` 里 |
 "` 写成字符串里的真换行，已用编辑工具改回，行为不变 |
 
 ## 规格一致性

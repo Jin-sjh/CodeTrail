@@ -1,0 +1,2 @@
+{"parentUuid":null,"isSidechain":true,"agentId":"a2","type":"user","uuid":"sa2-u1","timestamp":"2026-03-01T10:00:31.100Z","cwd":"/home/demo/proj","sessionId":"demo-session-0001","version":"0.0.0-demo","message":{"role":"user","content":"总结一下刚才的改动"}}
+{"parentUuid":"sa2-u1","isSidechain":true,"agentId":"a2","type":"assistant","uuid":"sa2-a1","timestamp":"2026-03-01T10:00:31.200Z","cwd":"/home/demo/proj","sessionId":"demo-session-0001","version":"0.0.0-demo","message":{"id":"sm-003","role":"assistant","model":"claude-demo-1","content":[{"type":"text","text":"改了两处配置。"}]}}

@@ -1,0 +1,2 @@
+{"parentUuid":null,"isSidechain":true,"agentId":"a3","type":"user","uuid":"sa3-u1","timestamp":"2026-03-01T10:00:32.100Z","cwd":"/home/demo/proj","sessionId":"demo-session-0001","version":"0.0.0-demo","message":{"role":"user","content":"检查一下拼写"}}
+{"parentUuid":"sa3-u1","isSidechain":true,"agentId":"a3","type":"assistant","uuid":"sa3-a1","timestamp":"2026-03-01T10:00:32.200Z","cwd":"/home/demo/proj","sessionId":"demo-session-0001","version":"0.0.0-demo","message":{"id":"sm-004","role":"assistant","model":"claude-demo-1","content":[{"type":"text","text":"没有发现拼写问题。"}]}}

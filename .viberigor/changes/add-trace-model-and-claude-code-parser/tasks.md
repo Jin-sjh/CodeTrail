@@ -145,7 +145,7 @@
 
 ## 3. 子 agent 与发现（CP3）
 
-- [ ] 3.1 子 agent fixture 与解析
+- [x] 3.1 子 agent fixture 与解析
   - Files:
     - `src-tauri/tests/fixtures/claude_code/main/<会话 id>/subagents/agent-a1.jsonl` 和 `agent-a1.meta.json`
     - 同目录的 `agent-a2.jsonl` 和 `agent-a2.json`（另一种元信息命名）
