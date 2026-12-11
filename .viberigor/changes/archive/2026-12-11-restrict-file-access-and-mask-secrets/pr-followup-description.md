@@ -1,10 +1,11 @@
-标题：fix: 修复 Windows 上 tauri dev 启动失败（I-004），并补入 R3 收尾文档
+标题：fix: 修复 Windows 上 tauri dev 启动失败（I-004），补入 R3 收尾文档与产品需求 v2
 
 ## 1. 需求文档与关联任务
 
-- 接续 #3：#3 合并时分支停在 `37a0ad3`，此后推到 `feat/r3-file-access-scope` 的 7 个提交没有进入 main，由本 PR 补入。
+- 接续 #3：#3 合并时分支停在 `37a0ad3`，此后推到 `feat/r3-file-access-scope` 的提交没有进入 main，由本 PR 补入。
 - I-004：Windows 上 `npm run tauri dev` 启动失败（记录在 `.viberigor/issues.md`）。
 - R3 收尾：经验沉淀与归档目录 `.viberigor/changes/archive/2026-12-11-restrict-file-access-and-mask-secrets/`。
+- 产品需求 v2（个人 AI 数据基础设施 MVP）：只新增需求文档，尚未进入工程流程。
 
 ## 2. 功能描述
 
@@ -19,6 +20,7 @@
 | `.viberigor/rules/project.md`、`.viberigor/manifest.json` | 新增 4 条预防规则，重新登记规则文件的哈希 |
 | `.viberigor/changes/…` → `.viberigor/changes/archive/2026-12-11-…/` | R3 需求目录整体移入归档，新增 `knowledge.md` 与本描述 |
 | `.viberigor/issues.md` | I-002 至 I-005 标为暂缓；I-004 标为已修复 |
+| `.viberigor/artifacts/project/requirements/product-requirements-v2.md` | 新增产品需求 v2（不影响代码） |
 | `.viberigor/state/workflow-state.md`、`.viberigor/artifacts/project/context/baseline.md` | 执行记录与基线：关闭执行段 6，新增执行段 7（I-004），更正 #3 的合并状态 |
 
 ## 4. 实现方案
@@ -56,7 +58,7 @@ Rust 代码的变更由 `tauri dev` 自己负责重新编译，不依赖 Vite �
 
 ## 9. 提交前自检
 
-- [x] PR 只包含 I-004 修复和 R3 的收尾文档，没有其他改动
+- [x] PR 只包含 I-004 修复、R3 的收尾文档和产品需求 v2 文档，没有其他改动
 - [x] Lint、测试、构建已在 `cea4e9a` 上运行，结果写在第 5 节；此后的提交只改文档
 - [x] 第 6 节已写明影响范围和回退方法
 - [x] diff 里没有密钥、凭证、令牌、个人数据或本机路径
