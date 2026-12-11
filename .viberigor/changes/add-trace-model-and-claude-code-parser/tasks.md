@@ -119,7 +119,7 @@
     - trace-model：“编辑产生写触达”
   - Depends on: 2.3
 
-- [ ] 2.5 溯源、时间与降级
+- [x] 2.5 溯源、时间与降级
   - Files: `src-tauri/src/trace/claude_code.rs`、`src-tauri/tests/fixtures/claude_code/degraded/`（新增：0 字节文件、只有未知类型和标题的文件）
   - Steps:
     - 先写会失败的测试。

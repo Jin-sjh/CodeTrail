@@ -4,7 +4,7 @@
 //! 不中断解析。改动分类规则、工具到类型的映射或文件触达规则时，把 `PARSER_VERSION` 加 1。
 
 use super::model::{
-    Action, ActionKind, FileAccess, FileTouch, ParserInfo, SourceKind, SourceRef, TraceSession, Turn, TurnKind,
+    Action, ActionKind, FileAccess, FileTouch, ParseStatus, ParserInfo, SourceKind, SourceRef, TraceSession, Turn, TurnKind,
 };
 use super::time::{parse_timestamp_ms, TimestampParse};
 use serde_json::{Map, Value};
@@ -76,6 +76,9 @@ pub fn parse_session_file(path: &Path, kind: &SessionKind) -> io::Result<TraceSe
         path.to_string_lossy().into_owned(),
         matches!(kind, SessionKind::Main),
     );
+    if bytes.is_empty() {
+        return Ok(parser.finish(Some("empty")));
+    }
     let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
     // 文件以换行结尾时，最后一段是空的，不算一行
     if lines.last().is_some_and(|last| last.is_empty()) {
@@ -84,7 +87,7 @@ pub fn parse_session_file(path: &Path, kind: &SessionKind) -> io::Result<TraceSe
     for (index, raw) in lines.iter().enumerate() {
         parser.line(index as u32 + 1, raw);
     }
-    Ok(parser.finish())
+    Ok(parser.finish(None))
 }
 
 /// 正在处理的那条记录里，轮次和动作都要用到的几个值。
@@ -109,6 +112,8 @@ struct Parser {
     /// 调用标识 → （轮次下标，动作下标）
     actions_by_call: HashMap<String, (usize, usize)>,
     calls_with_result: HashSet<String>,
+    /// 见到过的对话记录数（design.md D3 第 5、7、8、9 类）。为 0 时降级
+    conversation_records: u32,
 }
 
 impl Parser {
@@ -128,10 +133,19 @@ impl Parser {
             seen_records: HashSet::new(),
             actions_by_call: HashMap::new(),
             calls_with_result: HashSet::new(),
+            conversation_records: 0,
         }
     }
 
-    fn finish(self) -> TraceSession {
+    /// 收尾。文件为空或没有任何对话记录时降级为“仅元信息”（design.md D7）。
+    fn finish(mut self, degraded: Option<&str>) -> TraceSession {
+        let reason = degraded.or((self.conversation_records == 0).then_some("no_conversation_records"));
+        if let Some(reason) = reason {
+            self.session.turns.clear();
+            self.session.status = ParseStatus::MetadataOnly {
+                reason: reason.to_string(),
+            };
+        }
         self.session
     }
 
@@ -205,10 +219,13 @@ impl Parser {
             return;
         }
 
-        let at_ms = parse_timestamp_ms(record.get("timestamp")).ms();
-        if let Some(ms) = at_ms {
-            self.observe_time(ms);
+        let timestamp = parse_timestamp_ms(record.get("timestamp"));
+        match timestamp {
+            TimestampParse::Valid(ms) => self.observe_time(ms),
+            TimestampParse::Missing => self.session.diagnostics.timestamps_missing += 1,
+            TimestampParse::Invalid => self.session.diagnostics.timestamps_invalid += 1,
         }
+        let at_ms = timestamp.ms();
         let context = RecordContext {
             line,
             record_id,
@@ -233,6 +250,7 @@ impl Parser {
     fn user_record(&mut self, context: &RecordContext, record: &Map<String, Value>, content: Option<&Value>) {
         // 5. 压缩摘要先于“系统注入”判断：摘要记录也可能带注入标记
         if flag(record, "isCompactSummary") {
+            self.conversation_records += 1;
             self.start_turn(TurnKind::CompactSummary, context, UserInput::from_content(content));
             return;
         }
@@ -245,10 +263,12 @@ impl Parser {
         let results: Vec<&Map<String, Value>> = blocks(content)
             .filter(|block| str_field(block, "type") == Some("tool_result"))
             .collect();
+        self.conversation_records += 1;
         if !results.is_empty() {
             for result in results {
                 self.backfill_result(context, result);
             }
+            self.extend_turn(context);
             return;
         }
         // 8. 输入类内容，按文本开头区分
@@ -269,6 +289,7 @@ impl Parser {
     }
 
     fn assistant_record(&mut self, context: &RecordContext, message: Option<&Value>, content: Option<&Value>) {
+        self.conversation_records += 1;
         if let Some(model) = message.and_then(|m| m.get("model")).and_then(Value::as_str) {
             if !self.session.models.iter().any(|known| known == model) {
                 self.session.models.push(model.to_string());
@@ -290,6 +311,14 @@ impl Parser {
                 _ => {}
             }
         }
+        self.extend_turn(context);
+    }
+
+    /// 当前轮次的结束时间跟到这条记录。记录没有可用的时间时不动。
+    fn extend_turn(&mut self, context: &RecordContext) {
+        if let (Some(turn), Some(ms)) = (self.session.turns.last_mut(), context.at_ms) {
+            turn.ended_at_ms = Some(ms);
+        }
     }
 
     fn start_turn(&mut self, kind: TurnKind, context: &RecordContext, input: UserInput) {
@@ -310,8 +339,8 @@ impl Parser {
             kind,
             record_id,
             origin_session_id,
-            started_at_ms: None,
-            ended_at_ms: None,
+            started_at_ms: context.at_ms,
+            ended_at_ms: context.at_ms,
             user_text: input.text,
             image_count: input.image_count,
             assistant_text: None,
@@ -348,8 +377,8 @@ impl Parser {
             .insert(call_id.to_string(), (turn_index, turn.actions.len()));
         turn.actions.push(Action {
             call_id: call_id.to_string(),
-            record_id: None,
-            origin_session_id: None,
+            record_id: context.record_id.clone(),
+            origin_session_id: context.session_id.clone(),
             kind: action_kind(&tool_name),
             file_touches: file_touches(&tool_name, &input),
             tool_name,
@@ -361,7 +390,7 @@ impl Parser {
             completed_at_ms: None,
             source_ref: SourceRef {
                 path: self.source_path.clone(),
-                line: None,
+                line: Some(context.line),
             },
         });
     }
@@ -879,6 +908,95 @@ mod tests {
         assert!(file_touches("Read", &json!({ "file_path": "" })).is_empty());
         assert!(file_touches("Edit", &json!(null)).is_empty());
         assert!(file_touches("Read", &json!({ "path": "/home/demo/a.txt" })).is_empty(), "path 只是写工具的别名");
+    }
+
+    // 规格 trace-model「动作带溯源引用」
+    #[test]
+    fn actions_carry_provenance() {
+        let session = main_session();
+        let bash = action(&session, "call-bash-1");
+        assert_eq!(bash.record_id.as_deref(), Some("a-004"));
+        assert_eq!(bash.origin_session_id.as_deref(), Some("demo-session-0001"));
+        assert_eq!(bash.source_ref.line, Some(8), "行号从 1 起");
+        assert_eq!(bash.source_ref.path, session.source_ref.path);
+        // 复制来的历史：动作的原始会话标识是记录自带的值
+        let grep = action(&session, "call-grep-1");
+        assert_eq!(grep.record_id.as_deref(), Some("a-010"));
+        assert_eq!(grep.origin_session_id.as_deref(), Some("older-session-0000"));
+        assert_eq!(grep.source_ref.line, Some(31));
+    }
+
+    #[test]
+    fn turns_carry_start_and_end_times() {
+        let session = main_session();
+        let times: Vec<(Option<i64>, Option<i64>)> = session
+            .turns
+            .iter()
+            .map(|turn| (turn.started_at_ms, turn.ended_at_ms))
+            .collect();
+        assert_eq!(
+            times,
+            vec![
+                (at(1), at(1)),
+                (at(2), at(7)),
+                (at(11), at(21)),
+                (at(22), at(22)),
+                (at(24), at(24)),
+                // 最后两条助手记录没有可用的时间，结束时间停在之前那条结果记录上
+                (at(25), at(35)),
+                (at(38), at(38)),
+            ]
+        );
+    }
+
+    // 规格 trace-model「缺少时间」和「无法解析的时间」
+    #[test]
+    fn missing_and_invalid_timestamps_are_counted_separately() {
+        let session = main_session();
+        assert_eq!(session.diagnostics.timestamps_missing, 1);
+        assert_eq!(session.diagnostics.timestamps_invalid, 1);
+        // 这两条记录的内容照常解析
+        assert_eq!(session.turns[5].assistant_text.as_deref(), Some("已全部完成。\n\n补充说明。"));
+    }
+
+    // 规格「完全陌生的格式」
+    #[test]
+    fn unrecognised_file_degrades_to_metadata_only() {
+        let session =
+            parse_session_file(&fixture("degraded/unknown-format.jsonl"), &SessionKind::Main).unwrap();
+        assert_eq!(
+            session.status,
+            ParseStatus::MetadataOnly { reason: "no_conversation_records".to_string() }
+        );
+        assert!(session.turns.is_empty());
+        assert_eq!(session.source_session_id, "unknown-format");
+        // 能取到的元信息照常填
+        assert_eq!(session.title.as_deref(), Some("只有标题"));
+        assert_eq!(session.project_path.as_deref(), Some("/home/demo/proj"));
+        assert_eq!(session.started_at_ms, None);
+        assert_eq!(session.diagnostics.lines_total, 5);
+        assert_eq!(
+            session.diagnostics.records_unknown_type,
+            counts(&[("future-record", 2), ("<none>", 1)])
+        );
+        assert_eq!(session.diagnostics.records_ignored_type, 1);
+    }
+
+    // 规格「空文件」
+    #[test]
+    fn empty_file_degrades_to_metadata_only() {
+        let session = parse_session_file(&fixture("degraded/empty.jsonl"), &SessionKind::Main).unwrap();
+        assert_eq!(session.status, ParseStatus::MetadataOnly { reason: "empty".to_string() });
+        assert!(session.turns.is_empty());
+        assert_eq!(session.source_session_id, "empty");
+        assert_eq!(session.diagnostics.lines_total, 0);
+        assert_eq!(session.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn unreadable_file_is_the_only_error() {
+        let result = parse_session_file(&fixture("degraded/does-not-exist.jsonl"), &SessionKind::Main);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
