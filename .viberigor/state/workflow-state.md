@@ -7,13 +7,13 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 8（v2 N1+N3：add-trace-model-and-claude-code-parser）
 - 分支：main（PR #1 至 #4 全部已合并，main 在 3fe0919，CI 三平台通过）
-- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 2，design.md 与规格待用户确认。R3、I-004 已合并；真实窗口手动验证未做
+- 当前阶段与步骤：v2 第一个任务 N1+N3 阶段 3 已完成，待进入阶段 4（CP1）。R3、I-004 已合并；真实窗口手动验证未做
 - 当前需求及其目录：`.viberigor/changes/add-trace-model-and-claude-code-parser/`（需求来源 `.viberigor/artifacts/project/requirements/product-requirements-v2.md` 的 N1、N3）
 - 本任务起点提交与最近一次提交：起点 3fe0919；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005 暂缓
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户确认提案后进入阶段 2（design.md 与规格变更）
+- 下一动作：进入阶段 4，先建 verification.md，再做 CP1（任务 1.x）
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -179,6 +179,7 @@
 |---|---|---|---|---|---|---|
 | S8-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`；只读核查本机 Claude Code 记录结构（只统计字段名与数量，不输出内容）；用户决定：本任务不建库、会话项目取首个 `cwd`；`proposal.md` 已写，用户 2026-12-11 确认 | 阶段 2 |
 | S8-2 | 2 方案 | design.md、两份规格变更、工程评审；用户确认 | vr-spec-propose、vr-source-driven-development、独立评审子 agent | 已完成 | design.md（D1–D10、CP1–CP3）；specs/trace-model（7 条需求 11 个场景）、specs/claude-code-ingest（9 条 20 个）；OTel 属性名取自官方注册表（span 建议在新仓库，未读）；工程评审 10 条意见：第二轮只读结构核查后全部采纳，其中"重复记录"的成因被更正为"跨文件复制历史且 uuid 相同（7054 次）"，模型加 `record_id`/`origin_session_id`，跨文件去重交给 N2；时间解析改用已在 Cargo.lock 中的 chrono；冒烟运行按验收第 8 条作为真实数据例外并加环境变量开关 | 用户 2026-12-11 确认；下一步阶段 3 |
+| S8-3 | 3 规格与任务 | 写 tasks.md，按门禁逐个检查任务；用户确认 | vr-spec-propose、任务拆解 | 已完成 | tasks.md：4 组 15 个任务，CP1 = 1.x（4 个），CP2 = 2.x（6 个，含改坏复核），CP3 = 3.x 加 4.x（5 个）；门禁：每个任务都有 Files 与具体 Verify，依赖都在前、无环；两份规格共 31 个场景逐个对应到任务；design.md 唯一的未决问题（OTel span 建议）只影响文档备注，放进 1.4 处理 | 用户 2026-12-11 确认；下一步阶段 4 CP1 |
 
 ## 安装结果
 
