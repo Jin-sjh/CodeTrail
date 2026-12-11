@@ -16,7 +16,7 @@
 - 下一动作：等待下一个任务（R3 的“预防”4 条已于 2026-12-11 写入项目规则）
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
-- 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上起不来（I-004），真实窗口验证需另想办法
+- 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上可启动（I-004 已于 2026-12-11 修复）；本会话没有操作原生窗口的工具，窗口内操作需用户手动验证
 - 最后更新时间：2026-12-11
 
 ## 执行段 2
@@ -152,6 +152,19 @@
 - `2026-12-09` `S6-4` 1.1：Windows 的 `canonicalize` 会按字面折叠不存在路径里的 `..`，与设计假设不同，结果仍是拒绝，测试改为接受两种错误文案；本机没有符号链接权限，3 个文件符号链接用例跳过，目录链接改用 junction 在本机真实运行。
 - `2026-12-09` `S6-4` 2.1：单独的键名 `key` 不算敏感（避免误伤快捷键配置），同步修改规格。
 - `2026-12-10` `S6-4` 5.1：`npm run tauri dev` 因 Vite 监听到被锁定的 Rust 构建产物（`EBUSY`）启动失败，记为 I-004；真实窗口验证未做。
+
+## 执行段 7
+
+- 类型：任务（Bug：I-004 Windows 上 `npm run tauri dev` 启动失败），等级 L1
+- 开始时间：2026-12-11；起点提交 6d176b0
+- 结束时间：2026-12-11
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S7-1 | 根因 | 确认 Vite 监听 `src-tauri/target` 下被锁定的 `.dll` | 主执行者（调试） | 已完成 | `vite.config.ts` 无 `server.watch.ignored`，Vite 默认监听整个项目根；错误路径即 `src-tauri/target/.../code_trail.dll`；对照 Tauri 官方 Vite 指南，模板在 `server.watch.ignored` 里忽略 `**/src-tauri/**` | 无 |
+| S7-2 | 修复与验证 | `vite.config.ts` 加 `watch.ignored`；实际启动 `npm run tauri dev` | 主执行者 | 已完成 | 修复后应用进程 `code-trail.exe` 运行数分钟无 `EBUSY`；`npm run lint` 0 问题、`npm test` 19 passed、`npm run build` 通过；本问题没有自动化回归测试（开发服务器配置，验证靠实际启动） | 无 |
 
 ## 安装结果
 

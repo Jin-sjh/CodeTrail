@@ -41,7 +41,7 @@
 
 ## I-004 开发环境：`npm run tauri dev` 在 Windows 上启动失败，Vite 的文件监听碰到被锁定的 Rust 构建产物
 
-- 状态：待提交
+- 状态：已修复（2026-12-11，L1 任务“修复 I-004”，`vite.config.ts` 增加 `server.watch.ignored: ['**/src-tauri/**']`，写法同 Tauri 官方 Vite 指南 https://v2.tauri.app/start/frontend/vite/ ）
 - 严重程度：中
 - 发现于：2026-12-10，restrict-file-access-and-mask-secrets（R3），阶段 4 的 CP5 手动验证，提交 c51cb33
 - 位置：`vite.config.ts` 的 `server`（没有 `watch.ignored`）；`src-tauri/target/`
@@ -50,6 +50,7 @@
 - 复现：Windows 本机，`npm run tauri dev`。
 - 影响：Windows 上无法用开发模式运行桌面应用，涉及前后端契约的改动只能靠自动测试，无法在真实窗口里手动验证。macOS 与 Linux 是否受影响：未核实。
 - 范围外的原因：R3 只改文件命令的范围、遮蔽和工具页的读写流程，不涉及开发服务器配置；不修它 R3 的自动验收也能通过。
+- 修复验证：修复后在 Windows 本机运行 `npm run tauri dev`，Vite 启动、cargo 编译完成后进入 `Running target\debug\code-trail.exe`，`tasklist` 显示 `code-trail.exe` 在运行，持续数分钟无 `EBUSY`、无 panic，由脚本结束进程树。cargo 的 `output filename collision at ...code_trail.pdb` 警告仍在（`[lib]` 与 bin 同名，与本问题无关，未处理）。
 
 ## I-005 工具页：文件读取失败后仍可编辑，保存会用占位文字覆盖真实文件
 
