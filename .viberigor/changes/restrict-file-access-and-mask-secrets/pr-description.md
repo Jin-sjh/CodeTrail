@@ -47,7 +47,7 @@
   - `npm run build`：通过。
   - `npm audit`：0 vulnerabilities。
 - 回归验证结果：没有新增失败。原有 24 个 Rust 测试、仪表盘与应用壳的测试全部通过。端到端未运行成功（I-004），没有在真实桌面窗口里手动验证。本机没有创建文件符号链接的权限，有 3 个文件符号链接用例走了跳过分支。
-- CI 报告：待本 PR 的 CI 运行（Windows、macOS、Ubuntu）。
+- CI 报告：https://github.com/Jin-sjh/CodeTrail/actions/runs/48679011623 ，提交 `37a0ad3`，Windows、macOS、Ubuntu 三个平台全部 success（各自跑 `npm ci`、lint、test、build、`cargo check`、`cargo test`）。
 
 ## 6. 影响与风险
 
@@ -72,13 +72,13 @@
 
 - 请重点审查 `security.rs` 的 `resolve`、`resolve_in_scope`、`AccessScope::register_within`，以及 `Tools.tsx` 里快捷键 effect 的依赖（I-001 曾在这里出过过期闭包问题）。
 - 合并前请在本机走一遍：打开含密钥的配置、点“显示密钥”、编辑并保存、取消保存、访问范围外路径。
-- 第 9 节第二项只在 Windows 本机运行，其余平台等 CI。
+- 第 9 节第二项在 Windows 本机运行，并由 CI 在三个平台复跑通过。
 
 ## 9. 提交前自检
 
 - [x] PR 只包含本任务的改动，无关的修改已拆出或撤回
 - [x] 项目的 Lint、类型检查和测试命令已在最终提交上运行，结果写在第 5 节（Windows 本机；最终提交相对 `f236b81` 只改了文档）
-- [x] 验收条件逐条有证据（第 7 条中的 CI 待本 PR 运行）
+- [x] 验收条件逐条有证据
 - [x] 需要更新的文档（正式规格、README、CHANGELOG、接口说明等）已随本 PR 更新，或已确认不需要
 - [x] 第 6 节已写明影响范围和回退方法
 - [x] diff 里没有密钥、凭证、令牌、个人数据或本机路径（测试里的令牌与私钥块都是虚构的示例）

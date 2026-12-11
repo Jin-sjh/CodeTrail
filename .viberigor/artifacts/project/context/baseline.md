@@ -17,7 +17,7 @@
 | 前端单元测试 | `npm test`（Vitest 5） | 通过：3 个文件，19 passed（2026-12-10） | 2026-12-08 引入（R7）：`Dashboard.test.tsx` 7 个、`App.test.tsx` 4 个；`Tools.test.tsx` 8 个（I-001 时 3 个，R3 改为保存二次确认并新增密钥遮蔽用例）。只用桩数据 |
 | 集成测试 | 无 | 不适用 | — |
 | 端到端测试 | 无 | 不适用 | 人工验证需要 `npm run tauri dev`，本次未做 |
-| CI | `.github/workflows/ci.yml` | 通过：PR #1 上三平台全部 success（提交 783f278，运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48016694269） | Windows、macOS、Ubuntu 三平台，各跑 `npm ci`、lint、test、build、`cargo check`、`cargo test`。本机（Windows）按同样顺序跑过，全部通过。action 主版本与 Ubuntu 系统包清单未对照官方源核实 |
+| CI | `.github/workflows/ci.yml` | 通过：PR #3（R3）上三平台全部 success（提交 37a0ad3，运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48679011623）；此前 PR #1 上也通过（提交 783f278） | Windows、macOS、Ubuntu 三平台，各跑 `npm ci`、lint、test、build、`cargo check`、`cargo test`。本机（Windows）按同样顺序跑过，全部通过。action 主版本与 Ubuntu 系统包清单未对照官方源核实 |
 | 桌面应用运行 | `npm run tauri dev` / `npm run tauri build` | 未运行 | 依赖 Rust 工具链。Tauri 运行时依赖在前端构建之后才能验证 |
 
 ### 依赖安全（静态检查，未修复）

@@ -104,13 +104,13 @@
 | 4. JSON、TOML、`.env` 密钥默认遮蔽且键名保留；显示密钥后读到原文；普通内容不误遮蔽 | `mask_tests::json_secret_values_are_masked_and_keys_kept`、`toml_env_and_yaml_are_masked`、`similar_key_names_are_not_masked`、`plain_text_and_short_strings_are_not_masked`；`access_tests::read_masks_by_default_and_reveal_returns_the_original` | 通过 |
 | 5. 保存含遮蔽标记时后端拒绝；遮蔽状态下界面不能编辑 | `access_tests::save_rejects_masked_placeholder_and_leaves_the_file_unchanged`；前端“有遮蔽时显示处数提示，并禁用‘编辑’” | 通过 |
 | 6. 保存与 Ctrl/Cmd+S 先出现二次确认，取消不调用写入 | 前端“点‘保存’先弹出确认并显示文件路径……”“在确认弹层点‘取消’不写入……”“Ctrl+S 先弹出确认……（I-001）” | 通过 |
-| 7. `cargo check`、`cargo test`、lint、`npm test`、build、`npm audit` 通过；CI 三平台通过 | `cargo check` 0 警告；`cargo test` 76 passed；lint 0 problems；`npm test` 19 passed；build 通过；`npm audit` 0 vulnerabilities | 本机通过；**CI 未验证**（需推送并开 PR，阶段 6 经你同意后进行） |
+| 7. `cargo check`、`cargo test`、lint、`npm test`、build、`npm audit` 通过；CI 三平台通过 | `cargo check` 0 警告；`cargo test` 76 passed；lint 0 problems；`npm test` 19 passed；build 通过；`npm audit` 0 vulnerabilities | 通过：本机全部通过；CI 在 PR #3 上三平台 success（提交 `37a0ad3`，运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48679011623） |
 | 8. 规则、后端目录规则、基线中关于“任意路径”的描述已更新，`manifest verify` 全部 ok | `project.md`、`scopes/tauri-backend.md`、`scopes/frontend.md`、`baseline.md` 已更新；`manifest.mjs verify` 输出 `All managed files match the manifest.` | 通过 |
 
 ## 未覆盖的范围
 
 - 真实桌面窗口里的手动操作（I-004，且本会话无原生窗口工具）。
-- CI 三平台运行，以及 3 个文件符号链接用例（本机无权限跳过），要等推送开 PR。
+- 3 个文件符号链接用例：本机无权限跳过；CI 三平台已通过，但看不到测试输出，无法确认它们在 Linux/macOS 上真实执行。
 - 遮蔽的已知漏网：不带引号的值遇到逗号会截断（`PASSWORD=ab,cd` 仍显示 `,cd`）；命令行参数数组里的密钥（如 `"args": ["--api-key", "..."]`）；`session`、`cookie` 等键名；非配置文件里的 `password: xxx` 只靠形态规则。遮蔽是尽力而为，界面不宣称“已脱敏”。
 - 活动日志与 Cursor 对话详情的内容不遮蔽（提案已排除）。
 - 读取失败后仍可编辑并覆盖文件（I-005，历史行为）。
@@ -132,8 +132,8 @@
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/file-access-scope/spec.md`（5 条需求）、`.viberigor/specs/secret-masking/spec.md`（4 条需求），与规格变更一致 |
 | 推送 | 已完成（2026-12-10，你同意） | 分支 `feat/r3-file-access-scope`，推到提交 `37a0ad3` |
-| PR | 未做（由你开） | 描述草稿：`pr-description.md`；创建入口 https://github.com/Jin-sjh/CodeTrail/pull/new/feat/r3-file-access-scope |
-| CI | 未做 | 依赖推送与 PR |
+| PR | 已开（你开） | https://github.com/Jin-sjh/CodeTrail/pull/3 ，描述用 `pr-description.md` |
+| CI | 通过 | PR #3 上 Windows、macOS、Ubuntu 全部 success（提交 `37a0ad3`，运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48679011623）。公开接口只能看到各步骤成败，看不到测试输出，所以无法确认 3 个文件符号链接用例在 Linux/macOS 上没有走跳过分支（这两个平台创建符号链接不需要特权，按理会真实执行） |
 | 合并 | 未做 | 依赖 PR |
 | 发布 | 不适用 | 本项目没有发布流程 |
 | 范围外问题 | 全部暂缓（2026-12-10，你决定） | I-002、I-003、I-004、I-005 保持“待提交”，留到下一个任务的阶段 6 再问；其中 I-004、I-005 本任务新记 |
