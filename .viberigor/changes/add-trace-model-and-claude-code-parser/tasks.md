@@ -158,7 +158,7 @@
   - Verify: `cargo test … trace::claude_code` 通过，覆盖 claude-code-ingest 的“子 agent 与父调用关联”（两种元信息命名各一例）和“没有元信息”；a1 的 `parent.tool_call_id` 等于主会话 fixture 里 `Agent` 调用的 id。
   - Depends on: 2.5
 
-- [ ] 3.2 `discover_session_files`
+- [x] 3.2 `discover_session_files`
   - Files: `src-tauri/src/trace/claude_code.rs`
   - Steps:
     - 先写会失败的测试：把 fixture 目录复制进临时目录，作为 `projects_root`，再额外放一个无关的非 `.jsonl` 文件。

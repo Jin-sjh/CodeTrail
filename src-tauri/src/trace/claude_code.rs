@@ -64,6 +64,64 @@ const IGNORED_TYPES: &[&str] = &[
     "tools-used",
 ];
 
+/// 会话目录下的一个会话文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFile {
+    pub path: PathBuf,
+    pub kind: SessionKind,
+}
+
+/// 列出 Claude Code 会话目录（`~/.claude/projects`）下的全部会话文件（design.md D8）：
+/// `<项目目录>/<会话>.jsonl` 是主会话，`<项目目录>/<会话>/subagents/agent-*.jsonl` 是子 agent。
+/// 只读。目录不存在或读不了的部分直接跳过；结果按路径排序。
+pub fn discover_session_files(projects_root: &Path) -> Vec<SessionFile> {
+    let mut files = Vec::new();
+    // 主会话在第 2 层，子 agent 在第 4 层
+    let walker = walkdir::WalkDir::new(projects_root).min_depth(2).max_depth(4);
+    for entry in walker.into_iter().filter_map(Result::ok) {
+        let path = entry.path();
+        if !entry.file_type().is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        match entry.depth() {
+            2 => files.push(SessionFile {
+                path: path.to_path_buf(),
+                kind: SessionKind::Main,
+            }),
+            4 => {
+                if let Some(kind) = subagent_kind(path) {
+                    files.push(SessionFile {
+                        path: path.to_path_buf(),
+                        kind,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
+/// `<会话>/subagents/agent-X.jsonl` 对应的子 agent 信息；路径不是这个形状时为空。
+/// 元信息文件有两种命名，先找 `agent-X.meta.json`，再找 `agent-X.json`。
+fn subagent_kind(path: &Path) -> Option<SessionKind> {
+    let stem = path.file_stem()?.to_str()?;
+    let directory = path.parent()?;
+    if !stem.starts_with("agent-") || directory.file_name()? != "subagents" {
+        return None;
+    }
+    let parent_session_id = directory.parent()?.file_name()?.to_string_lossy().into_owned();
+    let meta_path = [".meta.json", ".json"]
+        .iter()
+        .map(|suffix| directory.join(format!("{stem}{suffix}")))
+        .find(|candidate| candidate.is_file());
+    Some(SessionKind::Subagent {
+        parent_session_id,
+        meta_path,
+    })
+}
+
 /// 解析一个会话文件。只有文件无法读取时才返回错误；内容上的问题都进诊断。
 pub fn parse_session_file(path: &Path, kind: &SessionKind) -> io::Result<TraceSession> {
     let bytes = std::fs::read(path)?;
@@ -1109,6 +1167,104 @@ mod tests {
             assert_eq!(parent.agent_type, None, "{meta}");
             assert_eq!(session.turns.len(), 1);
         }
+    }
+
+    /// 把 fixture 复制进临时目录，当作一个会话根目录。
+    fn temp_projects_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("codetrail-trace-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = fixture("");
+        for entry in walkdir::WalkDir::new(&source).into_iter().map(Result::unwrap) {
+            let target = root.join(entry.path().strip_prefix(&source).unwrap());
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&target).unwrap();
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+        root
+    }
+
+    fn relative(root: &Path, path: &Path) -> String {
+        path.strip_prefix(root).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    // 规格「主会话与子 agent 都被列出」
+    #[test]
+    fn discover_lists_main_sessions_and_subagents() {
+        let root = temp_projects_root("discover");
+        let subagents = root.join(SUBAGENTS);
+        // 不该被列出的文件：不是 jsonl、层级不对、不在 subagents 目录下、不以 agent- 开头
+        std::fs::write(root.join("main/notes.txt"), "x").unwrap();
+        std::fs::write(root.join("stray.jsonl"), "{}").unwrap();
+        std::fs::write(subagents.join("readme.md"), "x").unwrap();
+        std::fs::write(subagents.join("other-a9.jsonl"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("main/demo-session-0001/tool-results")).unwrap();
+        std::fs::write(root.join("main/demo-session-0001/tool-results/agent-a9.jsonl"), "{}").unwrap();
+
+        let files = discover_session_files(&root);
+
+        let mut main: Vec<String> = Vec::new();
+        let mut sub: Vec<(String, String, Option<String>)> = Vec::new();
+        for file in &files {
+            match &file.kind {
+                SessionKind::Main => main.push(relative(&root, &file.path)),
+                SessionKind::Subagent { parent_session_id, meta_path } => sub.push((
+                    relative(&root, &file.path),
+                    parent_session_id.clone(),
+                    meta_path.as_deref().map(|meta| relative(&root, meta)),
+                )),
+            }
+        }
+        assert_eq!(
+            main,
+            vec!["degraded/empty.jsonl", "degraded/unknown-format.jsonl", "main/demo-session-0001.jsonl"]
+        );
+        let parent = "demo-session-0001".to_string();
+        let under = |file: &str| format!("{SUBAGENTS}/{file}");
+        assert_eq!(
+            sub,
+            vec![
+                (under("agent-a1.jsonl"), parent.clone(), Some(under("agent-a1.meta.json"))),
+                (under("agent-a2.jsonl"), parent.clone(), Some(under("agent-a2.json"))),
+                (under("agent-a3.jsonl"), parent.clone(), None),
+            ]
+        );
+        let mut sorted = files.clone();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(files, sorted, "结果按路径排序");
+
+        // 发现的结果可以直接交给解析
+        let a1 = files.iter().find(|file| file.path.ends_with("agent-a1.jsonl")).unwrap();
+        let session = parse_session_file(&a1.path, &a1.kind).unwrap();
+        assert_eq!(session.parent.unwrap().tool_call_id.as_deref(), Some("call-agent-1"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discover_prefers_the_meta_json_name() {
+        let root = temp_projects_root("discover-meta");
+        let subagents = root.join(SUBAGENTS);
+        std::fs::write(subagents.join("agent-a1.json"), "{}").unwrap();
+        let files = discover_session_files(&root);
+        let a1 = files.iter().find(|file| file.path.ends_with("agent-a1.jsonl")).unwrap();
+        assert_eq!(
+            a1.kind,
+            SessionKind::Subagent {
+                parent_session_id: "demo-session-0001".to_string(),
+                meta_path: Some(subagents.join("agent-a1.meta.json")),
+            }
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discover_on_a_missing_root_is_empty() {
+        let root = std::env::temp_dir().join(format!("codetrail-trace-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(discover_session_files(&root).is_empty());
+        assert!(!root.exists(), "发现不创建任何东西");
     }
 
     #[test]
