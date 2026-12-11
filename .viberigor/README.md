@@ -25,5 +25,6 @@
 - [测试基线](artifacts/project/context/baseline.md)
 - [架构](artifacts/project/architecture/architecture.md)
 - [领域术语表](artifacts/project/architecture/domain-model.md)
+- [Trace 数据模型](artifacts/project/architecture/trace-schema.md)（v2 的统一模型：字段、版本与兼容规则、与 OpenTelemetry 的对照）
 
 没有生成 ADR，因为没有能从代码或文档确认的重要决策。需求目录 `changes/`、正式规格 `specs/` 尚未产生，产生后在这里补充索引。

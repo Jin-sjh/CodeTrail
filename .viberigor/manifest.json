@@ -17,7 +17,7 @@
     "specs": ".viberigor/specs"
   },
   "files": {
-    ".viberigor/README.md": "sha256:21e6ffc4f48d090a7f2aebd1298d0eb9b587d373be315ebb0536f36033a43b39",
+    ".viberigor/README.md": "sha256:3045f253c226432a38f022ae9735d06245389ab160471c1f4977cd53f07fe962",
     ".viberigor/workflow/engineering.md": "sha256:b672703b7d6524c579ee26acefc5759cc31a3b77765cf19261e833613cdff8be",
     ".viberigor/workflow/engine.md": "sha256:f676a7cb2aaa793bf4976c0e486a5bea6e06ca976f075d3a238d9f9f023f6090",
     ".viberigor/workflow/templates/verification-template.md": "sha256:ea81ba830a02211eb7491c7c38c100fd1f6de364001976ca198e70f052f12ea1",

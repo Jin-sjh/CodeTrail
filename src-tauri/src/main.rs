@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 // 路径范围校验与密钥遮蔽
 mod security;
+// trace 目前只被测试调用；N2 接入后移除这个 allow
+#[cfg_attr(not(test), allow(dead_code))]
+mod trace;
 
 // ── 数据结构 ─────────────────────────────────
 
