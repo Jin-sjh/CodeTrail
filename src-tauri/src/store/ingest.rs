@@ -1541,6 +1541,119 @@ mod tests {
         assert!(leftovers(&dir).is_empty());
     }
 
+    // ── 任务 3.4：真实数据冒烟运行 ──
+
+    /// 冒烟运行（design.md D11，proposal 验收第 12 条）：把本机的 Claude Code 会话目录采集进临时库，连续两次。
+    ///
+    /// 这是“测试不读用户真实数据”这条项目规则的例外，经用户在 N2 阶段 1 同意，限制与 N3 的冒烟测试相同：
+    /// 默认跳过（`#[ignore]`，并且要设 `CODETRAIL_SMOKE=1`）；只打印汇总数字，
+    /// 不打印路径、内容或任何 `Debug` 输出；CI 里不运行；临时库跑完即删。
+    ///
+    /// 运行：`CODETRAIL_SMOKE=1 cargo test smoke_ingest_real_sessions -- --ignored --nocapture`
+    #[test]
+    #[ignore = "读取本机真实会话目录，需要 CODETRAIL_SMOKE=1"]
+    fn smoke_ingest_real_sessions() {
+        if std::env::var("CODETRAIL_SMOKE").as_deref() != Ok("1") {
+            return;
+        }
+        let Some(root) = crate::store::claude_projects_root() else {
+            println!("smoke: 找不到用户主目录");
+            return;
+        };
+        let dir = TempDir::new("smoke");
+        let db = dir.db();
+        let stat = |p: &str| {
+            std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| (m.len() as i64, mtime_ms(&m)))
+        };
+
+        let t = std::time::Instant::now();
+        let first = ingest_root(&db, &root, NOW);
+        let first_secs = t.elapsed().as_secs_f64();
+        assert_eq!(first.error, None, "第一次采集整次失败");
+
+        // 第一次记下的指纹，以及每个文件的行数
+        let conn = Connection::open(&db).unwrap();
+        let rows_per_file = |conn: &Connection| -> std::collections::HashMap<String, (i64, i64, Option<i64>)> {
+            conn.prepare(
+                "SELECT f.path,
+                        (SELECT COUNT(*) FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.file_id = f.id),
+                        (SELECT COUNT(*) FROM actions a JOIN sessions s ON s.id = a.session_id WHERE s.file_id = f.id),
+                        f.last_ingested_at_ms
+                 FROM source_files f",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let fingerprints: Vec<(String, Option<i64>, Option<i64>)> = conn
+            .prepare("SELECT path, size, mtime_ms FROM source_files")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let before_rows = rows_per_file(&conn);
+        drop(conn);
+        let before_stat: std::collections::HashMap<String, Option<(i64, i64)>> =
+            fingerprints.iter().map(|(p, _, _)| (p.clone(), stat(p))).collect();
+
+        let t = std::time::Instant::now();
+        let second = ingest_root(&db, &root, NOW + 1);
+        let second_secs = t.elapsed().as_secs_f64();
+        assert_eq!(second.error, None, "第二次采集整次失败");
+
+        // 两次之间没有变化的文件：第一次的指纹、第二次开始前、第二次结束后，三者一致
+        let conn = Connection::open(&db).unwrap();
+        let after_rows = rows_per_file(&conn);
+        let (mut unchanged, mut unchanged_reprocessed, mut unchanged_row_delta) = (0u32, 0u32, 0i64);
+        for (path, size, mtime) in &fingerprints {
+            let (Some(size), Some(mtime)) = (size, mtime) else { continue };
+            let fp = Some((*size, *mtime));
+            if before_stat.get(path).copied().flatten() != fp || stat(path) != fp {
+                continue;
+            }
+            unchanged += 1;
+            let (bt, ba, bl) = before_rows[path];
+            let (at, aa, al) = after_rows[path];
+            unchanged_reprocessed += u32::from(al != bl);
+            unchanged_row_delta += (at - bt) + (aa - ba);
+        }
+
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let sessions = count("SELECT COUNT(*) FROM sessions");
+        let turns = count("SELECT COUNT(*) FROM turns");
+        let actions = count("SELECT COUNT(*) FROM actions");
+        let touches = count("SELECT COUNT(*) FROM file_touches");
+        let turn_copies = count("SELECT COUNT(*) FROM turns WHERE is_copy = 1");
+        let turn_valid = count("SELECT COUNT(*) FROM turns WHERE is_canonical = 1");
+        let action_copies = count("SELECT COUNT(*) FROM actions WHERE is_copy = 1");
+        let action_valid = count("SELECT COUNT(*) FROM actions WHERE is_canonical = 1");
+        let copy_but_valid = count("SELECT COUNT(*) FROM turns WHERE is_copy = 1 AND is_canonical = 1");
+        let metadata_only = count("SELECT COUNT(*) FROM source_files WHERE status = 'metadata_only'");
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        drop(conn);
+        let size = |f: &str| std::fs::metadata(dir.0.join(f)).map(|m| m.len()).unwrap_or(0);
+        let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+
+        println!("smoke-store: 第一次 {:.1} 秒：文件 {}，处理 {}，失败 {}，遍历出错 {}，写入轮次 {}、动作 {}，遮蔽 {} 处",
+            first_secs, first.files_total, first.files_processed, first.files_failed, first.walk_errors,
+            first.turns_written, first.actions_written, first.masked);
+        println!("smoke-store: 第二次 {:.1} 秒：文件 {}，处理 {}，跳过 {}，失败 {}",
+            second_secs, second.files_total, second.files_processed, second.files_skipped, second.files_failed);
+        println!("smoke-store: 两次之间没有变化的文件 {}，其中被重新处理 {}，新增行 {}",
+            unchanged, unchanged_reprocessed, unchanged_row_delta);
+        println!("smoke-store: 会话 {}（仅元信息 {}），轮次 {}（复制 {}、有效 {}、复制且有效 {}），动作 {}（复制 {}、有效 {}），文件触达 {}",
+            sessions, metadata_only, turns, turn_copies, turn_valid, copy_but_valid, actions, action_copies, action_valid, touches);
+        println!("smoke-store: 跨文件重复的身份 {}", second.duplicate_identities);
+        println!("smoke-store: 库文件 {:.1} MiB，-wal {:.1} MiB（checkpoint 之后）", mib(size("trace.db")), mib(size("trace.db-wal")));
+
+        assert_eq!((first.files_failed, second.files_failed), (0, 0));
+        assert_eq!(unchanged_reprocessed, 0);
+        assert_eq!(unchanged_row_delta, 0);
+    }
+
     #[test]
     fn is_copy_rule() {
         assert!(!is_copy(None, "a"));

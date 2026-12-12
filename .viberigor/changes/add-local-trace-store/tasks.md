@@ -181,7 +181,7 @@
     - `npm run lint`、`npm run build` 通过；原有的 19 个前端测试不受影响。
   - Depends on: 3.2
 
-- [ ] 3.4 真实数据冒烟运行
+- [x] 3.4 真实数据冒烟运行
   - Files: `src-tauri/src/store/ingest.rs`（测试模块）、`.viberigor/changes/add-local-trace-store/verification.md`
   - Steps:
     - 写 `smoke_ingest_real_sessions`：`#[ignore]`，只在 `CODETRAIL_SMOKE=1` 时读取本机会话目录；在临时目录建库，`ingest_root` 连续两次，再 `wal_checkpoint(TRUNCATE)`；只输出数字（D11）；结束删除临时目录。
