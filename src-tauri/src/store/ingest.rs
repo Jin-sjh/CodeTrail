@@ -39,6 +39,76 @@ pub fn ingest_root(db_path: &Path, root: &Path, now_ms: i64) -> IngestReport {
     report
 }
 
+/// 删除并重建库（D12）：先把会话根目录完整采集进同目录下的临时库，成功后才换下原来的库。
+/// 任何一步失败都保留原来的库并返回错误；库的版本比应用新时拒绝。
+pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport, StoreError> {
+    if db_path.exists() {
+        let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > schema::DB_VERSION {
+            return Err(StoreError::NewerVersion { found: version, supported: schema::DB_VERSION });
+        }
+    }
+    let tmp = with_suffix(db_path, ".rebuild");
+    let bak = with_suffix(db_path, ".bak");
+    remove_db_files(&tmp);
+    let report = ingest_root(&tmp, root, now_ms);
+    if let Some(e) = &report.error {
+        remove_db_files(&tmp);
+        return Err(StoreError::Io(format!("重建失败，原来的库没有改动: {}", e)));
+    }
+    // 把临时库的 WAL 并回主文件并改回普通日志模式，换入时只需移动一个文件
+    let fold = (|| -> Result<(), StoreError> {
+        let conn = Connection::open(&tmp)?;
+        let _: String = conn.pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))?;
+        Ok(())
+    })();
+    if let Err(e) = fold {
+        remove_db_files(&tmp);
+        return Err(e);
+    }
+    // 换下原来的库：三个文件改名为备份，失败时把已改的改回去
+    remove_db_files(&bak);
+    let mut moved: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let from = with_suffix(db_path, suffix);
+        if !from.exists() {
+            continue;
+        }
+        let to = with_suffix(&bak, suffix);
+        if let Err(e) = std::fs::rename(&from, &to) {
+            for (f, t) in moved.iter().rev() {
+                let _ = std::fs::rename(t, f);
+            }
+            remove_db_files(&tmp);
+            return Err(StoreError::Io(format!("无法换下原来的库（可能有其他程序打开着它）: {}", e)));
+        }
+        moved.push((from, to));
+    }
+    if let Err(e) = std::fs::rename(&tmp, db_path) {
+        for (f, t) in moved.iter().rev() {
+            let _ = std::fs::rename(t, f);
+        }
+        remove_db_files(&tmp);
+        return Err(StoreError::Io(format!("无法换入重建的库，原来的库已恢复: {}", e)));
+    }
+    remove_db_files(&bak);
+    Ok(report)
+}
+
+/// 同目录下、在文件名后加后缀的路径，如 `trace.db.rebuild`、`trace.db-wal`。
+fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// 删除一个库的主文件和 `-wal`、`-shm`；不存在的忽略。只用于重建的临时库和备份（D12）。
+fn remove_db_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(with_suffix(path, suffix));
+    }
+}
+
 /// 把 `present` 之外、还没标记的来源文件标记为“来源已不存在”，返回新标记数。
 /// `walk_errors` 大于 0 时什么都不做：没列出来不代表不存在（D7）。
 pub(crate) fn mark_missing(tx: &Transaction, present: &HashSet<String>, walk_errors: u32) -> Result<u32, StoreError> {
@@ -1329,6 +1399,144 @@ mod tests {
             let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
             assert_eq!(back, parsed);
         }
+    }
+
+    // ── 任务 2.5：删除并重建 ──
+
+    /// 四张内容表的可比较内容：按来源路径、行号、标识和字段值，不含库内主键和采集时间。
+    fn snapshot(db: &Path) -> Vec<String> {
+        let conn = Connection::open(db).unwrap();
+        let queries = [
+            "SELECT 'S', source_path, source_session_id, parent_session_id, project_path, title, started_at_ms,
+                    ended_at_ms, models, diagnostics, status_kind, status_reason
+             FROM sessions",
+            "SELECT 'T', s.source_path, t.idx, t.kind, t.record_id, t.origin_session_id, t.is_copy, t.is_canonical,
+                    t.started_at_ms, t.user_text, t.assistant_text, t.image_count, t.source_line
+             FROM turns t JOIN sessions s ON s.id = t.session_id",
+            "SELECT 'A', s.source_path, t.idx, a.idx, a.call_id, a.kind, a.tool_name, a.input, a.output, a.is_error,
+                    a.is_copy, a.is_canonical, a.source_line
+             FROM actions a JOIN turns t ON t.id = a.turn_id JOIN sessions s ON s.id = a.session_id",
+            "SELECT 'F', s.source_path, a.call_id, f.idx, f.path, f.access
+             FROM file_touches f JOIN actions a ON a.id = f.action_id JOIN sessions s ON s.id = a.session_id",
+        ];
+        let mut out = Vec::new();
+        for q in queries {
+            let mut stmt = conn.prepare(q).unwrap();
+            let n = stmt.column_count();
+            let rows = stmt
+                .query_map([], |r| {
+                    let mut cols = Vec::new();
+                    for i in 0..n {
+                        let v: rusqlite::types::Value = r.get(i)?;
+                        cols.push(format!("{:?}", v));
+                    }
+                    Ok(cols.join("|"))
+                })
+                .unwrap();
+            out.extend(rows.map(Result::unwrap));
+        }
+        out.sort();
+        out
+    }
+
+    fn leftovers(dir: &TempDir) -> Vec<String> {
+        std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".rebuild") || n.contains(".bak"))
+            .collect()
+    }
+
+    // 规格 trace-store「重建后内容一致」
+    #[test]
+    fn rebuild_reproduces_the_same_content() {
+        let dir = TempDir::new("rebuild_same");
+        copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        let before = snapshot(&dir.db());
+        assert!(before.len() > 20);
+        let r = rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!((r.error, r.files_processed), (None, 2));
+        assert_eq!(snapshot(&dir.db()), before);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+        // 重建后的库照常可用
+        let again = ingest_root(&dir.db(), &root, NOW + 2);
+        assert_eq!((again.files_processed, again.files_skipped), (0, 2));
+    }
+
+    // 规格 trace-store「重建失败」
+    #[test]
+    fn failed_rebuild_keeps_the_old_database() {
+        let dir = TempDir::new("rebuild_fail");
+        copy_fixtures(&dir);
+        ingest_root(&dir.db(), &dir.0.join("projects"), NOW);
+        let before = snapshot(&dir.db());
+        let err = rebuild(&dir.db(), &dir.0.join("no-such-root"), NOW + 1).unwrap_err();
+        assert!(err.to_string().contains("会话目录"), "{}", err);
+        assert_eq!(snapshot(&dir.db()), before);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 规格 trace-store「来源已清理的历史」
+    #[test]
+    fn rebuild_drops_sessions_whose_source_is_gone() {
+        let dir = TempDir::new("rebuild_gone");
+        let files = copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        std::fs::remove_file(&files[1].path).unwrap();
+        ingest_root(&dir.db(), &root, NOW + 1);
+        assert!(missing_flag(&dir.db(), &files[1].path));
+        rebuild(&dir.db(), &root, NOW + 2).unwrap();
+        let conn = Connection::open(dir.db()).unwrap();
+        assert!(session_by_path(&conn, &path_str(&files[1].path)).is_none());
+        assert!(session_by_path(&conn, &path_str(&files[0].path)).is_some());
+    }
+
+    // D12：库的版本比应用新时拒绝重建，库不变
+    #[test]
+    fn rebuild_refuses_a_newer_database() {
+        let dir = TempDir::new("rebuild_newer");
+        copy_fixtures(&dir);
+        ingest_root(&dir.db(), &dir.0.join("projects"), NOW);
+        Connection::open(dir.db()).unwrap().pragma_update(None, "user_version", 2).unwrap();
+        match rebuild(&dir.db(), &dir.0.join("projects"), NOW + 1) {
+            Err(StoreError::NewerVersion { found: 2, .. }) => {}
+            other => panic!("应拒绝: {:?}", other.map(|_| ())),
+        }
+        let v: i64 = Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, 2);
+        assert!(leftovers(&dir).is_empty());
+    }
+
+    // D12：别的程序开着库时换不下来，原来的库保留（Windows 上打开的文件不能改名）
+    #[cfg(windows)]
+    #[test]
+    fn rebuild_while_database_is_open_keeps_it() {
+        let dir = TempDir::new("rebuild_open");
+        copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        let before = snapshot(&dir.db());
+        let holder = Connection::open(dir.db()).unwrap();
+        let _: i64 = holder.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        let err = rebuild(&dir.db(), &root, NOW + 1).unwrap_err();
+        assert!(err.to_string().contains("无法换下"), "{}", err);
+        drop(holder);
+        assert_eq!(snapshot(&dir.db()), before);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 还没有库时重建等于第一次采集
+    #[test]
+    fn rebuild_without_an_existing_database() {
+        let dir = TempDir::new("rebuild_fresh");
+        copy_fixtures(&dir);
+        let r = rebuild(&dir.db(), &dir.0.join("projects"), NOW).unwrap();
+        assert_eq!(r.files_processed, 2);
+        assert!(dir.db().exists());
+        assert!(leftovers(&dir).is_empty());
     }
 
     #[test]

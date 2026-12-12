@@ -127,7 +127,7 @@
     - 改坏复核：让 `mask_session` 跳过动作输出，确认“各处的密钥都被遮蔽”失败。
   - Depends on: 2.3
 
-- [ ] 2.5 删除并重建
+- [x] 2.5 删除并重建
   - Files: `src-tauri/src/store/ingest.rs`、`src-tauri/src/store/mod.rs`
   - Steps:
     - 先写会失败的测试。
