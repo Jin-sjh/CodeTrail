@@ -3,9 +3,11 @@
 //! 这里的函数只接受路径参数，不依赖 Tauri；应用在 `main.rs` 里取目录后调用。
 
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 pub mod ingest;
 pub mod mask;
@@ -19,9 +21,23 @@ pub const DB_FILE_NAME: &str = "trace.db";
 /// 入库遮蔽规则的版本（D9）。规则改变时加一，现存的来源文件会全部重新采集。
 pub const MASK_VERSION: u32 = 1;
 
+/// 采集是怎么触发的（D10）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IngestTrigger {
+    /// 应用启动时的后台采集。
+    Startup,
+    /// 设置页的“立即采集”。
+    #[default]
+    Manual,
+    /// 设置页的“删除并重建库”。
+    Rebuild,
+}
+
 /// 一次采集的结果（D10）。返回给前端，字段与 `src/types.ts` 的 `IngestReport` 对应。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestReport {
+    pub trigger: IngestTrigger,
     pub started_at_ms: i64,
     pub finished_at_ms: i64,
     /// 本次涉及的来源文件数。
@@ -44,6 +60,77 @@ pub struct IngestReport {
     pub masked: u32,
     /// 整次采集失败时的原因（打不开库、库的版本更新、会话根目录读不了）。
     pub error: Option<String>,
+}
+
+/// 采集状态（D10）：同一时间只运行一次采集，并记下最近一次的结果。由 Tauri 管理，
+/// 但不依赖 Tauri，并发行为直接单测。最近一次结果只在内存里。
+#[derive(Default, Clone)]
+pub struct IngestState {
+    inner: Arc<StateInner>,
+}
+
+#[derive(Default)]
+struct StateInner {
+    running: AtomicBool,
+    last: Mutex<Option<IngestReport>>,
+}
+
+/// 已有采集在进行。
+#[derive(Debug, PartialEq, Eq)]
+pub struct Busy;
+
+impl fmt::Display for Busy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "采集正在进行，请稍后再试")
+    }
+}
+
+/// 占用“正在采集”标记的守卫。被丢弃时复位标记，包括采集过程中 panic 的情况。
+/// 持有 `Arc`，可以移进后台线程。
+pub struct IngestGuard {
+    inner: Arc<StateInner>,
+}
+
+/// 返回给前端的采集状态，字段与 `src/types.ts` 的 `IngestStatus` 对应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestStatus {
+    pub running: bool,
+    pub last: Option<IngestReport>,
+}
+
+impl IngestState {
+    /// 原子地占用标记；已有采集在进行时返回 `Busy`。
+    pub fn try_begin(&self) -> Result<IngestGuard, Busy> {
+        self.inner
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| IngestGuard { inner: self.inner.clone() })
+            .map_err(|_| Busy)
+    }
+
+    pub fn status(&self) -> IngestStatus {
+        IngestStatus { running: self.inner.running.load(Ordering::Acquire), last: self.inner.last_report() }
+    }
+}
+
+impl StateInner {
+    fn last_report(&self) -> Option<IngestReport> {
+        // 采集线程 panic 时锁会中毒；里面的值仍然可用
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl IngestGuard {
+    /// 记下这次的结果并释放标记。
+    pub fn finish(self, report: IngestReport) {
+        *self.inner.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+}
+
+impl Drop for IngestGuard {
+    fn drop(&mut self) {
+        self.inner.running.store(false, Ordering::Release);
+    }
 }
 
 /// 当前时间（UTC 毫秒）。
@@ -124,6 +211,68 @@ pub(crate) mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 规格 trace-store「采集进行中再次触发」
+    #[test]
+    fn second_begin_while_running_is_busy() {
+        let state = IngestState::default();
+        let guard = state.try_begin().unwrap();
+        assert!(state.status().running);
+        assert_eq!(state.try_begin().err(), Some(Busy));
+        drop(guard);
+        assert!(!state.status().running);
+        assert!(state.try_begin().is_ok());
+    }
+
+    // 规格 trace-store「采集中途意外中止之后」
+    #[test]
+    fn panic_while_running_releases_the_flag() {
+        let state = IngestState::default();
+        let guard = state.try_begin().unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _g = guard;
+            panic!("模拟采集中途出错");
+        }));
+        assert!(result.is_err());
+        assert!(!state.status().running);
+        assert!(state.try_begin().is_ok());
+    }
+
+    // 规格 trace-store「查询采集状态」
+    #[test]
+    fn finish_records_the_last_report() {
+        let state = IngestState::default();
+        assert_eq!(state.status(), IngestStatus { running: false, last: None });
+        let report = IngestReport {
+            trigger: IngestTrigger::Startup,
+            started_at_ms: 1,
+            finished_at_ms: 2,
+            files_total: 3,
+            files_processed: 1,
+            files_skipped: 2,
+            masked: 4,
+            ..Default::default()
+        };
+        state.try_begin().unwrap().finish(report.clone());
+        assert_eq!(state.status(), IngestStatus { running: false, last: Some(report) });
+    }
+
+    // 守卫能移进另一个线程（启动时的后台采集）
+    #[test]
+    fn guard_moves_into_a_background_thread() {
+        let state = IngestState::default();
+        let guard = state.try_begin().unwrap();
+        std::thread::spawn(move || guard.finish(IngestReport::default())).join().unwrap();
+        let s = state.status();
+        assert!(!s.running && s.last.is_some());
+    }
+
+    #[test]
+    fn report_serializes_with_snake_case_fields() {
+        let v = serde_json::to_value(IngestReport { trigger: IngestTrigger::Rebuild, ..Default::default() }).unwrap();
+        assert_eq!(v["trigger"], "rebuild");
+        assert!(v.get("files_newly_missing").is_some() && v.get("duplicate_identities").is_some());
+    }
 
     #[test]
     fn identifier_matches_tauri_conf() {
