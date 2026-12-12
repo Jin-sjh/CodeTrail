@@ -6,6 +6,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
+use super::mask::mask_session;
 use super::{schema, IngestReport, StoreError, MASK_VERSION};
 use crate::trace::claude_code::{
     discover_session_files_with_errors, parse_session_file, SessionFile, PARSER_NAME, PARSER_VERSION,
@@ -119,7 +120,7 @@ fn ingest_files_into(
                 continue;
             }
         }
-        let session = match parse_session_file(&file.path, &file.kind) {
+        let mut session = match parse_session_file(&file.path, &file.kind) {
             Ok(s) => s,
             Err(e) => {
                 record_failure(&conn, &path, &format!("无法读取文件: {}", e))?;
@@ -127,6 +128,8 @@ fn ingest_files_into(
                 continue;
             }
         };
+        // 写库之前遮蔽（D9）：入库后再遮蔽会在空闲页里留下明文
+        report.masked += mask_session(&mut session);
         let status = match session.status {
             ParseStatus::Full => "ok",
             ParseStatus::MetadataOnly { .. } => "metadata_only",
@@ -1194,6 +1197,138 @@ mod tests {
         drop(lock);
         let r = ingest_files(&dir.db(), &files, NOW + 1);
         assert_eq!((r.files_processed, r.files_failed, r.files_skipped), (1, 0, 1));
+    }
+
+    // ── 任务 2.4：入库遮蔽 ──
+
+    /// 运行时拼出的虚构密钥（源码里不出现完整形态）；每个都只出现在测试生成的会话文件里。
+    struct Secrets {
+        token: String,
+        cmd_value: String,
+        out_value: String,
+        param_value: String,
+        env_value: String,
+        url_pass: String,
+    }
+
+    fn secrets() -> Secrets {
+        Secrets {
+            token: format!("gh{}_{}{}", "p", "abcdefghijklmnopqrstuvwxyz", "0123"),
+            cmd_value: format!("cmd{}{}", "plain", "secret731"),
+            out_value: format!("out{}{}", "plain", "secret642"),
+            param_value: format!("param{}{}", "plain", "secret553"),
+            env_value: format!("env{}{}", "plain", "secret464"),
+            url_pass: format!("url{}{}", "plain", "secret375"),
+        }
+    }
+
+    /// 写一个含虚构密钥的会话文件：标题、用户文本、助手文本、命令参数与输出、MCP 参数、读 .env 与读 .ts。
+    fn write_secret_session(path: &Path, s: &Secrets) {
+        use serde_json::json;
+        let sid = "sess-secret";
+        let rec = |uuid: &str, typ: &str, sec: u32, message: serde_json::Value| {
+            json!({ "isSidechain": false, "type": typ, "uuid": uuid, "sessionId": sid,
+                    "timestamp": format!("2026-03-03T10:00:{:02}.000Z", sec), "message": message })
+        };
+        let call = |id: &str, name: &str, input: serde_json::Value| {
+            json!({ "role": "assistant", "model": "claude-demo-1",
+                    "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] })
+        };
+        let result = |id: &str, content: String| {
+            json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "content": content }] })
+        };
+        let lines = vec![
+            json!({ "type": "custom-title", "customTitle": format!("排查 {}", s.token), "sessionId": sid }),
+            rec("u-1", "user", 0, json!({ "role": "user", "content": format!("我的令牌是 {}", s.token) })),
+            rec("a-1", "assistant", 1, call("c-bash", "Bash", json!({ "command": format!("export API_TOKEN={} && run", s.cmd_value) }))),
+            rec("r-1", "user", 2, result("c-bash", format!("DB_PASSWORD={}\nok", s.out_value))),
+            rec("a-2", "assistant", 3, call("c-mcp", "mcp__demo__login", json!({ "user": "demo", "password": s.param_value }))),
+            rec("r-2", "user", 4, result("c-mcp", "done".into())),
+            rec("a-3", "assistant", 5, call("c-env", "Read", json!({ "file_path": "/work/demo/.env" }))),
+            rec("r-3", "user", 6, result("c-env", format!("API_KEY={}\n", s.env_value))),
+            rec("a-4", "assistant", 7, call("c-ts", "Read", json!({ "file_path": "/work/demo/a.ts" }))),
+            rec("r-4", "user", 8, result("c-ts", "const token = loadToken();\n".into())),
+            rec("t-1", "assistant", 9, json!({ "role": "assistant", "model": "claude-demo-1",
+                "content": [{ "type": "text", "text": format!("连接串 postgres://u:{}@h:5432/db", s.url_pass) }] })),
+        ];
+        let body: String = lines.iter().map(|l| format!("{}\n", l)).collect();
+        std::fs::write(path, body).unwrap();
+    }
+
+    // 规格 trace-store「各处的密钥都被遮蔽」「参数里的敏感键名」
+    #[test]
+    fn secrets_never_reach_the_database_in_plain_text() {
+        let dir = TempDir::new("mask_db");
+        let s = secrets();
+        let path = dir.0.join("sess-secret.jsonl");
+        write_secret_session(&path, &s);
+        let r = ingest_files(&dir.db(), &[SessionFile { path: path.clone(), kind: SessionKind::Main }], NOW);
+        assert_eq!((r.error.as_deref(), r.files_processed), (None, 1));
+        assert!(r.masked > 0);
+        let all = [&s.token, &s.cmd_value, &s.out_value, &s.param_value, &s.env_value, &s.url_pass];
+        let conn = Connection::open(dir.db()).unwrap();
+        // 每张表的每个 TEXT 列
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut columns_checked = 0;
+        for t in &tables {
+            let cols: Vec<String> = conn
+                .prepare("SELECT name FROM pragma_table_info(?1) WHERE type = 'TEXT'")
+                .unwrap()
+                .query_map([t], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for c in cols {
+                columns_checked += 1;
+                for secret in all {
+                    let n: i64 = conn
+                        .query_row(&format!("SELECT COUNT(*) FROM {} WHERE instr({}, ?1) > 0", t, c), [secret], |r| r.get(0))
+                        .unwrap();
+                    assert_eq!(n, 0, "{}.{} 含有明文", t, c);
+                }
+            }
+        }
+        assert!(columns_checked > 20);
+        // 库文件和 WAL 的原始字节
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        drop(conn);
+        for f in ["trace.db", "trace.db-wal"] {
+            if let Ok(bytes) = std::fs::read(dir.0.join(f)) {
+                for secret in all {
+                    assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()), "{} 的字节里有明文", f);
+                }
+            }
+        }
+        // 参数仍是有效 JSON，敏感键名的值被整个替换
+        let conn = Connection::open(dir.db()).unwrap();
+        let input: String =
+            conn.query_row("SELECT input FROM actions WHERE call_id = 'c-mcp'", [], |r| r.get(0)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&input).unwrap();
+        assert_eq!(v["password"], serde_json::json!(crate::security::MASK));
+        assert_eq!(v["user"], serde_json::json!("demo"));
+        // 读 .ts：与工具页一致，源代码不启用按键名遮蔽
+        let ts: String = conn.query_row("SELECT output FROM actions WHERE call_id = 'c-ts'", [], |r| r.get(0)).unwrap();
+        assert_eq!(ts, "const token = loadToken();\n");
+    }
+
+    // 1.3 的读回比较在启用遮蔽后仍成立：fixture 里没有会被遮蔽的内容
+    #[test]
+    fn fixtures_are_unchanged_by_masking() {
+        let dir = TempDir::new("mask_fixtures");
+        let files = copy_fixtures(&dir);
+        let r = ingest_files(&dir.db(), &files, NOW);
+        assert_eq!(r.masked, 0);
+        for f in &files {
+            let parsed = parse_session_file(&f.path, &f.kind).unwrap();
+            let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
+            assert_eq!(back, parsed);
+        }
     }
 
     #[test]
