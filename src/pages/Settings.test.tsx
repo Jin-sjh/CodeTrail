@@ -105,6 +105,15 @@ describe('设置页', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('采集正在进行，请稍后再试')
   })
 
+  // 审查 5：第一次查状态就失败时，按钮仍可用，用户能手动重试
+  it('查询状态失败时显示错误，按钮仍可用', async () => {
+    stubBackend({ get_ingest_status: () => Promise.reject('读取状态失败') })
+    render(<Settings />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('读取状态失败')
+    expect(screen.getByRole('button', { name: '立即采集' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '删除并重建库' })).toBeEnabled()
+  })
+
   // 规格 trace-store「取消删除」
   it('删除并重建库要先确认，取消不调用命令', async () => {
     const user = userEvent.setup()

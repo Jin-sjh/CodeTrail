@@ -42,6 +42,7 @@ pub fn ingest_root(db_path: &Path, root: &Path, now_ms: i64) -> IngestReport {
 /// 删除并重建库（D12）：先把会话根目录完整采集进同目录下的临时库，成功后才换下原来的库。
 /// 任何一步失败都保留原来的库并返回错误；库的版本比应用新时拒绝。
 pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport, StoreError> {
+    restore_interrupted_swap(db_path)?;
     if db_path.exists() {
         let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > schema::DB_VERSION {
@@ -55,6 +56,14 @@ pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport,
     if let Some(e) = &report.error {
         remove_db_files(&tmp);
         return Err(StoreError::Io(format!("重建失败，原来的库没有改动: {}", e)));
+    }
+    // 有文件读不了或遍历出错时，新库缺了这些会话，不能拿它换下原来的库
+    if report.files_failed > 0 || report.walk_errors > 0 {
+        remove_db_files(&tmp);
+        return Err(StoreError::Io(format!(
+            "重建失败，原来的库没有改动：有 {} 个文件读不了，列文件时出错 {} 次，请稍后再试",
+            report.files_failed, report.walk_errors
+        )));
     }
     // 把临时库的 WAL 并回主文件并改回普通日志模式，换入时只需移动一个文件
     let fold = (|| -> Result<(), StoreError> {
@@ -76,23 +85,46 @@ pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport,
         }
         let to = with_suffix(&bak, suffix);
         if let Err(e) = std::fs::rename(&from, &to) {
-            for (f, t) in moved.iter().rev() {
-                let _ = std::fs::rename(t, f);
-            }
+            let restored = roll_back(&moved);
             remove_db_files(&tmp);
-            return Err(StoreError::Io(format!("无法换下原来的库（可能有其他程序打开着它）: {}", e)));
+            return Err(StoreError::Io(format!("无法换下原来的库（可能有其他程序打开着它）: {}{}", e, restored)));
         }
         moved.push((from, to));
     }
     if let Err(e) = std::fs::rename(&tmp, db_path) {
-        for (f, t) in moved.iter().rev() {
-            let _ = std::fs::rename(t, f);
-        }
+        let restored = roll_back(&moved);
         remove_db_files(&tmp);
-        return Err(StoreError::Io(format!("无法换入重建的库，原来的库已恢复: {}", e)));
+        return Err(StoreError::Io(format!("无法换入重建的库: {}{}", e, restored)));
     }
     remove_db_files(&bak);
     Ok(report)
+}
+
+/// 把已改名为备份的文件改回去；返回附在错误后面的说明。
+fn roll_back(moved: &[(std::path::PathBuf, std::path::PathBuf)]) -> String {
+    let failed = moved.iter().rev().filter(|(f, t)| std::fs::rename(t, f).is_err()).count();
+    if failed == 0 {
+        "；原来的库已恢复".to_string()
+    } else {
+        "；原来的库没能改回原名，留在同目录的 trace.db.bak，下次采集时会自动恢复".to_string()
+    }
+}
+
+/// 换库在两次改名之间被中断时（进程被结束、断电），原来的库只剩在 `.bak` 里。
+/// 库文件不在而备份在时，先把备份改回原名（D12）。
+fn restore_interrupted_swap(db_path: &Path) -> Result<(), StoreError> {
+    let bak = with_suffix(db_path, ".bak");
+    if db_path.exists() || !bak.exists() {
+        return Ok(());
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let from = with_suffix(&bak, suffix);
+        if from.exists() {
+            std::fs::rename(&from, with_suffix(db_path, suffix))
+                .map_err(|e| StoreError::Io(format!("无法恢复上次重建中断时留下的备份库: {}", e)))?;
+        }
+    }
+    Ok(())
 }
 
 /// 同目录下、在文件名后加后缀的路径，如 `trace.db.rebuild`、`trace.db-wal`。
@@ -159,7 +191,19 @@ fn ingest_files_into(
     now_ms: i64,
     report: &mut IngestReport,
 ) -> Result<Connection, StoreError> {
+    restore_interrupted_swap(db_path)?;
     let mut conn = schema::open(db_path)?;
+    let written = ingest_each(&mut conn, files, now_ms, report);
+    // 循环中途出错时，已提交的文件也要参与重算，否则有效份视图里会有重复（D6）
+    let tx = conn.transaction()?;
+    report.duplicate_identities = recompute_canonical(&tx)?;
+    tx.commit()?;
+    written?;
+    Ok(conn)
+}
+
+/// 逐个文件采集，每个文件一个事务（D5、D8）。
+fn ingest_each(conn: &mut Connection, files: &[SessionFile], now_ms: i64, report: &mut IngestReport) -> Result<(), StoreError> {
     for file in files {
         report.files_total += 1;
         let path = file.path.to_string_lossy().into_owned();
@@ -174,12 +218,12 @@ fn ingest_files_into(
         let (size, mtime, created) = match stat {
             Ok(v) => v,
             Err(e) => {
-                record_failure(&conn, &path, &format!("无法读取文件信息: {}", e))?;
+                record_failure(conn, &path, &format!("无法读取文件信息: {}", e))?;
                 report.files_failed += 1;
                 continue;
             }
         };
-        if let Some(fp) = fingerprint(&conn, &path)? {
+        if let Some(fp) = fingerprint(conn, &path)? {
             let unchanged = fp.size == Some(size)
                 && fp.mtime_ms == Some(mtime)
                 && fp.parser_name.as_deref() == Some(PARSER_NAME)
@@ -195,7 +239,7 @@ fn ingest_files_into(
         let mut session = match parse_session_file(&file.path, &file.kind) {
             Ok(s) => s,
             Err(e) => {
-                record_failure(&conn, &path, &format!("无法读取文件: {}", e))?;
+                record_failure(conn, &path, &format!("无法读取文件: {}", e))?;
                 report.files_failed += 1;
                 continue;
             }
@@ -238,10 +282,7 @@ fn ingest_files_into(
         report.turns_written += counts.turns;
         report.actions_written += counts.actions;
     }
-    let tx = conn.transaction()?;
-    report.duplicate_identities = recompute_canonical(&tx)?;
-    tx.commit()?;
-    Ok(conn)
+    Ok(())
 }
 
 /// 对全库重算每个身份的有效那份（D6），返回有不止一份的身份数。
@@ -253,18 +294,19 @@ pub(crate) fn recompute_canonical(tx: &Transaction) -> Result<u32, StoreError> {
         f.created_ms IS NULL, f.created_ms,
         s.source_path, x.id";
     for (table, key) in [("turns", "record_id"), ("actions", "call_id")] {
-        tx.execute(&format!("UPDATE {t} SET is_canonical = CASE WHEN {k} IS NULL THEN 1 ELSE 0 END", t = table, k = key), [])?;
+        // 只写值有变化的行：没有文件变化时一行都不改，不产生 WAL
         tx.execute(
             &format!(
-                "UPDATE {t} SET is_canonical = 1 WHERE id IN (
-                    SELECT id FROM (
-                        SELECT x.id, ROW_NUMBER() OVER (PARTITION BY x.source, x.{k} ORDER BY {o}) AS rn
-                        FROM {t} x
-                        JOIN sessions s ON s.id = x.session_id
-                        JOIN source_files f ON f.id = s.file_id
-                        WHERE x.{k} IS NOT NULL
-                    ) WHERE rn = 1
-                )",
+                "UPDATE {t} SET is_canonical = n.v FROM (
+                    SELECT x.id,
+                        CASE WHEN x.{k} IS NULL THEN 1
+                             WHEN ROW_NUMBER() OVER (PARTITION BY x.source, x.{k} ORDER BY {o}) = 1 THEN 1
+                             ELSE 0 END AS v
+                    FROM {t} x
+                    JOIN sessions s ON s.id = x.session_id
+                    JOIN source_files f ON f.id = s.file_id
+                ) AS n
+                WHERE {t}.id = n.id AND {t}.is_canonical IS NOT n.v",
                 t = table,
                 k = key,
                 o = ORDER
@@ -1539,6 +1581,111 @@ mod tests {
         assert_eq!(r.files_processed, 2);
         assert!(dir.db().exists());
         assert!(leftovers(&dir).is_empty());
+    }
+
+    // ── 阶段 5 审查 ──
+
+    // 审查 1：重建时有文件读不了，不算“完整采集”，原来的库不换
+    #[cfg(windows)]
+    #[test]
+    fn rebuild_with_an_unreadable_file_keeps_the_old_database() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("rebuild_locked");
+        let files = copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        let before = snapshot(&dir.db());
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&files[0].path).unwrap();
+        let err = rebuild(&dir.db(), &root, NOW + 1).unwrap_err();
+        drop(lock);
+        assert!(err.to_string().contains("1 个文件读不了"), "{}", err);
+        assert_eq!(snapshot(&dir.db()), before);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 2：采集中途库写入出错，已提交的文件之间仍然只有一份有效
+    #[test]
+    fn database_error_midway_still_leaves_one_valid_copy() {
+        let dir = TempDir::new("midway_error");
+        let files = stage(&dir, &["sess-orig", "sess-resume", "sess-pure"]);
+        schema::open(&dir.db())
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_pure BEFORE INSERT ON sessions WHEN NEW.source_session_id = 'sess-pure'
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW);
+        assert!(r.error.unwrap().contains("injected"));
+        assert_eq!(r.files_processed, 2);
+        for id in ["u-o1", "u-o2"] {
+            assert_eq!(turn_owner(&dir.db(), id), "sess-orig");
+        }
+        canonical_counts_are_consistent(&dir.db());
+    }
+
+    /// 模拟换库时被中断：原来的库只剩在 `.bak` 里。
+    fn interrupt_swap(db: &Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let from = with_suffix(db, suffix);
+            if from.exists() {
+                std::fs::rename(&from, with_suffix(&with_suffix(db, ".bak"), suffix)).unwrap();
+            }
+        }
+    }
+
+    // 审查 3：换库中断后，下一次采集先把 .bak 恢复回来，来源已清理的历史还在
+    #[test]
+    fn interrupted_swap_is_restored_before_ingest() {
+        let dir = TempDir::new("swap_restore");
+        let files = copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        interrupt_swap(&dir.db());
+        std::fs::remove_file(&files[1].path).unwrap();
+        let r = ingest_root(&dir.db(), &root, NOW + 1);
+        assert_eq!((r.error, r.files_newly_missing), (None, 1));
+        let conn = Connection::open(dir.db()).unwrap();
+        assert!(session_by_path(&conn, &path_str(&files[1].path)).is_some());
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 3：重建开始时也先恢复，不把 .bak 当作过期文件删掉
+    #[test]
+    fn interrupted_swap_is_restored_before_rebuild() {
+        let dir = TempDir::new("swap_restore_rebuild");
+        copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        Connection::open(dir.db()).unwrap().pragma_update(None, "user_version", 2).unwrap();
+        interrupt_swap(&dir.db());
+        // 恢复回来的是版本更新的库，所以重建会被拒绝，说明它确实被恢复了
+        assert!(matches!(rebuild(&dir.db(), &root, NOW + 1), Err(StoreError::NewerVersion { found: 2, .. })));
+        assert!(dir.db().exists());
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 4：重算只改值有变化的行；没有变化时一行都不写
+    #[test]
+    fn recompute_without_changes_writes_no_rows() {
+        let dir = TempDir::new("recompute_quiet");
+        let files = stage(&dir, &["sess-orig", "sess-resume", "sess-fork-c", "sess-pure"]);
+        ingest_files(&dir.db(), &files, NOW);
+        let before = canonical_set(&dir.db());
+        let mut conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TEMP TABLE hits (n INTEGER);
+             CREATE TEMP TRIGGER hit_turns AFTER UPDATE OF is_canonical ON turns BEGIN INSERT INTO hits VALUES (1); END;
+             CREATE TEMP TRIGGER hit_actions AFTER UPDATE OF is_canonical ON actions BEGIN INSERT INTO hits VALUES (1); END;",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        recompute_canonical(&tx).unwrap();
+        tx.commit().unwrap();
+        let hits: i64 = conn.query_row("SELECT COUNT(*) FROM hits", [], |r| r.get(0)).unwrap();
+        assert_eq!(hits, 0);
+        drop(conn);
+        assert_eq!(canonical_set(&dir.db()), before);
     }
 
     // ── 任务 4.1：端到端 ──

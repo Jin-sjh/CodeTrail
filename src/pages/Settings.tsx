@@ -84,7 +84,8 @@ export default function Settings() {
   }
 
   const running = status?.running ?? false
-  const disabled = running || busy || status === null
+  // 状态还没取到时先禁用；取状态出错时放开，让用户能手动重试
+  const disabled = running || busy || (status === null && error === null)
 
   return (
     <div className="p-8 max-w-3xl space-y-6">
