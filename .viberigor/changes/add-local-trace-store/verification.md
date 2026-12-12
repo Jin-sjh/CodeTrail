@@ -151,8 +151,8 @@
 | 步骤 | 状态 | 链接或说明 |
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/trace-store/spec.md`（10 条需求、31 个场景），与规格变更一致 |
-| 推送 | | |
-| PR | | 描述见 `pr-description.md` |
+| 推送 | 已完成（2026-12-12，你同意） | 分支 `feat/local-trace-store`，推到提交 `ad32cc7` |
+| PR | 待你开 | 描述见 `pr-description.md`；创建入口 https://github.com/Jin-sjh/CodeTrail/pull/new/feat/local-trace-store |
 | CI | | |
 | 合并 | | |
 | 发布 | 不适用 | 本项目没有发布流程 |
