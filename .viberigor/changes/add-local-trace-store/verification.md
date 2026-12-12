@@ -29,7 +29,63 @@
 
 ## 规格一致性
 
+2026-12-12，用 vr-spec-verify 对照 `tasks.md`、`specs/trace-store/spec.md`、`design.md` 和代码（只读代码与测试，不运行）。
+
+| 维度 | 状态 |
+|---|---|
+| 完整性 | 15/15 个任务已完成；10 条 ADDED 需求，无 MODIFIED、REMOVED、RENAMED |
+| 正确性 | 10/10 条需求有实现；30 个场景中 29 个有自动化测试，1 个（启动采集不阻塞窗口）靠手动验证 |
+| 一致性 | D1–D12 都照做；代码风格与现有 `trace/` 模块一致 |
+
+需求与实现、测试的对应：
+
+| 需求 | 实现 | 测试 |
+|---|---|---|
+| 库的位置、模式与版本 | `main.rs` 的 `trace_db_path`；`store/schema.rs` 的 `open` | `new_db_uses_wal_version_1_and_foreign_keys`、`newer_db_version_is_refused_without_changes`、`rebuild_refuses_a_newer_database`、`identifier_matches_tauri_conf` |
+| 入库内容与来源引用 | `store/ingest.rs` 的 `write_session` | `stored_sessions_read_back_equal_to_parser_output` |
+| 按文件增量采集 | `fingerprint`、`ingest_files_into` | `second_ingest_skips_unchanged_files`、`appended_file_is_reprocessed_without_duplicates`、`parser_or_mask_version_change_reprocesses`、`failed_file_is_retried_and_flag_cleared`、`failed_status_alone_forces_retry` |
+| 跨文件重复只有一份有效 | `recompute_canonical`、`is_copy`、`own_session_id`；视图 `canonical_turns`、`canonical_actions` | 7 个场景各一个测试（`resumed_session_copies_are_valid_under_the_original_in_either_order` 到 `turns_without_record_id_are_always_valid`），另有 `is_copy_rule` |
+| 来源已不存在 | `mark_missing`；`ingest_root` 先检查根目录、遍历出错时跳过标记 | `deleted_source_is_kept_and_marked_then_cleared_when_it_returns`、`unreadable_root_fails_without_marking_anything`、`walk_errors_suppress_missing_marks` |
+| 单个文件的失败不影响其他文件 | `record_failure`，每个文件一个事务 | `one_bad_file_does_not_affect_the_batch`、`read_failure_keeps_previous_content`、`locked_file_fails_alone_and_is_retried_after_unlock`（仅 Windows） |
+| 入库前遮蔽密钥 | `store/mask.rs` 的 `mask_session`；`security::mask_text` | `secrets_never_reach_the_database_in_plain_text`（含 checkpoint 后的原始字节）、`sensitive_keys_are_replaced_whole_and_structure_stays_valid`、`fixtures_are_unchanged_by_masking` |
+| 删除并重建库 | `rebuild` | `rebuild_reproduces_the_same_content`、`failed_rebuild_keeps_the_old_database`、`rebuild_drops_sessions_whose_source_is_gone`、`rebuild_while_database_is_open_keeps_it`（仅 Windows）、`rebuild_without_an_existing_database` |
+| 采集的触发与并发 | `IngestState`、`IngestGuard`；`main.rs` 的 `start_startup_ingest`、三个命令 | `second_begin_while_running_is_busy`、`panic_while_running_releases_the_flag`、`finish_records_the_last_report`、`run_ingest_records_the_report_and_releases_the_flag` |
+| 设置页的采集入口 | `src/pages/Settings.tsx` | `Settings.test.tsx` 的 7 个测试（立即采集、取消重建、采集中轮询等） |
+
+### CRITICAL
+
+无。
+
+### WARNING
+
+无。
+
+### SUGGESTION
+
+- 启动采集不阻塞窗口没有自动化测试（`src-tauri/src/main.rs` 的 `start_startup_ingest`）。按 D10，并发行为在 `IngestState` 上直接测，Tauri 一侧的接线靠 `npm run tauri dev` 的手动验证（任务 4.1 手动部分，用户确认通过）。不另补测试。
+- `.viberigor/rules/project.md` 和 `scopes/tauri-backend.md` 写的 Rust 测试数是 189，4.1 加了端到端测试后是 190。阶段 5 回归时更新。
+
+### 结论
+
+没有 CRITICAL 问题，WARNING 0 个，SUGGESTION 2 个。这只是对照检查；验收的证据以下面的回归和 QA 为准。
+
 ## 回归验证
+
+2026-12-12 在 `a7a1304` 之后的工作区（只有文档改动）上运行：
+
+| 类别 | 命令 | 结果 | 与基线比较 |
+|---|---|---|---|
+| 静态检查（Rust） | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets` | 主目标 7 个警告，测试目标 23 个 | 主目标与基线（9d4d1db）相同。测试目标的警告全在 `main.rs`（1984 行以前）和 `security.rs`，都不在 N2 改动的行上，`store/` 和 `trace/` 没有警告 |
+| 静态检查（前端） | `npm run lint` | 无错误、无警告 | 与基线相同 |
+| 单元与集成 | `cargo test --manifest-path src-tauri/Cargo.toml` | 190 通过，2 忽略（两个冒烟测试） | 基线 141 通过、1 忽略；新增 49 个，无失败 |
+| 前端 | `npm test` | 4 个文件，26 通过 | 基线 19；新增设置页 7 个 |
+| 类型检查与构建 | `npm run build` | 通过（之后还原 `tsconfig.tsbuildinfo`） | 与基线相同 |
+| 兼容性回归 | 上面的全量测试，含 `main.rs` 原有 3 组测试、`security.rs`、`trace/` 的全部测试 | 全部通过 | 原有命令的契约没有改；`security::mask_secrets` 改为调用 `mask_text`，等价性由 `mask_text_matches_mask_secrets_with_and_without_key_rules` 覆盖 |
+| 端到端 | `end_to_end_ingest_repeat_delete_and_rebuild`；任务 4.1 的窗口手动验证 | 通过；用户确认通过 | — |
+| 性能与安全 | 冒烟运行（任务 3.4）；`npm audit`；依赖变化 | 477 个文件首次 59 秒、再次 8 秒，库 154 MiB；`npm audit` 0 个漏洞；N2 没有改 `Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json` | 安全审查见下面的独立审查 |
+
+- `cargo fmt --check` 不通过，但 CI 和项目规则都没有要求它，仓库原有的 `main.rs`、`security.rs`、`trace/` 也都不符合 rustfmt 排版；不算新增失败，不处理。
+- 规则里的测试数随 4.1 从 189 改为 190（`project.md` 3 处、`scopes/tauri-backend.md` 1 处），用 `manifest.mjs record` 重新记录哈希。
 
 | 类别 | 命令 | 结果 | 新增失败 | 历史遗留 |
 |---|---|---|---|---|
