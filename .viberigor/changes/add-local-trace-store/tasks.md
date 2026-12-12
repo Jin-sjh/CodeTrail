@@ -21,7 +21,7 @@
   - Verify: `cargo test … security` 全部通过，包括原有的路径范围、遮蔽和审查回归测试；新增的等价测试通过。
   - Depends on: 无
 
-- [ ] 1.2 建库：路径、打开方式、版本、表、索引与视图
+- [x] 1.2 建库：路径、打开方式、版本、表、索引与视图
   - Files: `src-tauri/src/main.rs`（只加 `mod store;`）、`src-tauri/src/store/mod.rs`、`src-tauri/src/store/schema.rs`（新增）
   - Steps:
     - 先写会失败的测试。

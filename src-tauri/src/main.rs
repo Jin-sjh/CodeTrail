@@ -9,6 +9,9 @@ mod security;
 // trace 目前只被测试调用；N2 接入后移除这个 allow
 #[cfg_attr(not(test), allow(dead_code))]
 mod trace;
+// 本地 Trace 库（N2）；任务 3.2 接入命令后移除这个 allow
+#[cfg_attr(not(test), allow(dead_code))]
+mod store;
 
 // ── 数据结构 ─────────────────────────────────
 

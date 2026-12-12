@@ -1,0 +1,275 @@
+//! 建库、版本检查与打开方式（design.md D3、D4）。
+
+use std::path::Path;
+
+use rusqlite::Connection;
+
+use super::StoreError;
+
+/// 本应用写的库版本（`PRAGMA user_version`）。
+pub const DB_VERSION: i64 = 1;
+
+/// WAL 文件在 checkpoint 之后截回到的上限（字节）。
+const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
+
+/// 第 1 版的表、索引和视图（D4、D6）。枚举存 snake_case 字符串，时间是 UTC 毫秒。
+const SCHEMA_V1: &str = "
+CREATE TABLE source_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    size INTEGER,
+    mtime_ms INTEGER,
+    parser_name TEXT,
+    parser_version INTEGER,
+    mask_version INTEGER,
+    status TEXT NOT NULL,
+    error TEXT,
+    missing INTEGER NOT NULL DEFAULT 0,
+    last_ingested_at_ms INTEGER
+);
+
+CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id INTEGER NOT NULL UNIQUE REFERENCES source_files(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    source_session_id TEXT NOT NULL,
+    parent_session_id TEXT,
+    parent_tool_call_id TEXT,
+    parent_agent_id TEXT,
+    parent_agent_type TEXT,
+    project_path TEXT,
+    git_branch TEXT,
+    title TEXT,
+    started_at_ms INTEGER,
+    ended_at_ms INTEGER,
+    models TEXT NOT NULL,
+    observed_session_ids TEXT NOT NULL,
+    diagnostics TEXT NOT NULL,
+    status_kind TEXT NOT NULL,
+    status_reason TEXT,
+    schema_version INTEGER NOT NULL,
+    source_path TEXT NOT NULL
+);
+
+CREATE TABLE turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    record_id TEXT,
+    origin_session_id TEXT,
+    is_copy INTEGER NOT NULL,
+    is_canonical INTEGER NOT NULL,
+    started_at_ms INTEGER,
+    ended_at_ms INTEGER,
+    user_text TEXT,
+    image_count INTEGER NOT NULL,
+    assistant_text TEXT,
+    source_line INTEGER
+);
+
+CREATE TABLE actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    call_id TEXT NOT NULL,
+    record_id TEXT,
+    origin_session_id TEXT,
+    is_copy INTEGER NOT NULL,
+    is_canonical INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    input TEXT NOT NULL,
+    output TEXT,
+    output_has_non_text INTEGER NOT NULL,
+    is_error INTEGER,
+    started_at_ms INTEGER,
+    completed_at_ms INTEGER,
+    source_line INTEGER
+);
+
+CREATE TABLE file_touches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_id INTEGER NOT NULL REFERENCES actions(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    access TEXT NOT NULL
+);
+
+-- 外键子列（级联删除靠它们找子行）；sessions(file_id) 由 UNIQUE 自带
+CREATE INDEX idx_turns_session ON turns(session_id, idx);
+CREATE INDEX idx_actions_turn ON actions(turn_id, idx);
+CREATE INDEX idx_actions_session ON actions(session_id);
+CREATE INDEX idx_file_touches_action ON file_touches(action_id, idx);
+
+-- 跨文件身份（D6），不加唯一约束
+CREATE INDEX idx_turns_identity ON turns(source, record_id);
+CREATE INDEX idx_actions_identity ON actions(source, call_id);
+
+-- 结构化查询
+CREATE INDEX idx_sessions_project ON sessions(project_path);
+CREATE INDEX idx_sessions_started ON sessions(started_at_ms);
+CREATE INDEX idx_actions_kind ON actions(kind);
+CREATE INDEX idx_file_touches_path ON file_touches(path);
+
+-- 下游只读有效的那份（D6）
+CREATE VIEW canonical_turns AS SELECT * FROM turns WHERE is_canonical = 1;
+CREATE VIEW canonical_actions AS SELECT * FROM actions WHERE is_canonical = 1;
+";
+
+/// 打开库：先检查版本，再设置 WAL 等选项，新库建表（D3）。
+/// 版本比应用新时关闭连接并返回错误，不改动库文件。
+pub fn open(path: &Path) -> Result<Connection, StoreError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| StoreError::Io(format!("无法创建库目录: {}", e)))?;
+    }
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version > DB_VERSION {
+        drop(conn);
+        return Err(StoreError::NewerVersion { found: version, supported: DB_VERSION });
+    }
+    let mode: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::Io(format!("无法把库切换到 WAL 模式（当前为 {}）", mode)));
+    }
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
+    if version == 0 {
+        // 建表和写版本号在同一个事务里：中途失败时库仍是第 0 版，下次重建。
+        let mut conn = conn;
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V1)?;
+        tx.pragma_update(None, "user_version", DB_VERSION)?;
+        tx.commit()?;
+        return Ok(conn);
+    }
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::test_util::TempDir;
+
+    fn pragma_i64(conn: &Connection, name: &str) -> i64 {
+        conn.pragma_query_value(None, name, |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn new_db_uses_wal_version_1_and_foreign_keys() {
+        let dir = TempDir::new("schema_new");
+        let conn = open(&dir.db()).unwrap();
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+        assert_eq!(pragma_i64(&conn, "foreign_keys"), 1);
+        assert_eq!(pragma_i64(&conn, "busy_timeout"), 5000);
+        assert!(pragma_i64(&conn, "journal_size_limit") > 0);
+    }
+
+    #[test]
+    fn reopening_existing_db_keeps_tables() {
+        let dir = TempDir::new("schema_reopen");
+        {
+            let conn = open(&dir.db()).unwrap();
+            conn.execute(
+                "INSERT INTO source_files (source, path, size, mtime_ms, parser_name, parser_version, mask_version, status, missing)
+                 VALUES ('claude_code', 'a.jsonl', 1, 1, 'p', 1, 1, 'ok', 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(&dir.db()).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM source_files", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+    }
+
+    #[test]
+    fn newer_db_version_is_refused_without_changes() {
+        let dir = TempDir::new("schema_newer");
+        {
+            let conn = Connection::open(dir.db()).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+        }
+        match open(&dir.db()) {
+            Err(StoreError::NewerVersion { found: 2, supported: 1 }) => {}
+            other => panic!("应拒绝更新版本的库: {:?}", other.map(|_| ())),
+        }
+        let conn = Connection::open(dir.db()).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+        assert_eq!(mode, "delete", "被拒绝的库不应被改成 WAL");
+        let tables: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn every_foreign_key_child_column_is_indexed() {
+        let dir = TempDir::new("schema_fk_index");
+        let conn = open(&dir.db()).unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut fk_count = 0;
+        for t in &tables {
+            let fks: Vec<String> = conn
+                .prepare("SELECT \"from\" FROM pragma_foreign_key_list(?1)")
+                .unwrap()
+                .query_map([t], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            // 每个索引的第一列
+            let firsts: Vec<String> = conn
+                .prepare(
+                    "SELECT ii.name FROM pragma_index_list(?1) il
+                     JOIN pragma_index_info(il.name) ii ON ii.seqno = 0",
+                )
+                .unwrap()
+                .query_map([t], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for col in fks {
+                fk_count += 1;
+                assert!(firsts.contains(&col), "{}.{} 是外键子列但没有以它开头的索引", t, col);
+            }
+        }
+        assert_eq!(fk_count, 5, "sessions.file_id、turns.session_id、actions.turn_id、actions.session_id、file_touches.action_id");
+    }
+
+    #[test]
+    fn canonical_views_exist() {
+        let dir = TempDir::new("schema_views");
+        let conn = open(&dir.db()).unwrap();
+        for v in ["canonical_turns", "canonical_actions"] {
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND name = ?1", [v], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "{}", v);
+        }
+    }
+
+    #[test]
+    fn opening_creates_missing_parent_directory() {
+        let dir = TempDir::new("schema_parent");
+        let db = dir.0.join("nested").join("trace.db");
+        open(&db).unwrap();
+        assert!(db.exists());
+    }
+}
