@@ -3,6 +3,8 @@
 //! 这里的函数只接受路径参数，不依赖 Tauri；应用在 `main.rs` 里取目录后调用。
 
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub mod ingest;
@@ -13,6 +15,35 @@ pub mod schema;
 pub const IDENTIFIER: &str = "com.codetrail.app";
 /// 库文件名。
 pub const DB_FILE_NAME: &str = "trace.db";
+/// 入库遮蔽规则的版本（D9）。规则改变时加一，现存的来源文件会全部重新采集。
+pub const MASK_VERSION: u32 = 1;
+
+/// 一次采集的结果（D10）。返回给前端，字段与 `src/types.ts` 的 `IngestReport` 对应。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestReport {
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+    /// 本次涉及的来源文件数。
+    pub files_total: u32,
+    /// 重新解析并写入的文件数。
+    pub files_processed: u32,
+    /// 没有变化而跳过的文件数。
+    pub files_skipped: u32,
+    /// 读取失败的文件数。
+    pub files_failed: u32,
+    pub turns_written: u32,
+    pub actions_written: u32,
+    /// 整次采集失败时的原因（打不开库、库的版本更新、会话根目录读不了）。
+    pub error: Option<String>,
+}
+
+/// 当前时间（UTC 毫秒）。
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 /// 不经过 Tauri 时库所在的目录：`<本地数据目录>/<identifier>`，与 Tauri 的 `app_local_data_dir()` 相同。
 pub fn default_db_dir() -> Option<PathBuf> {

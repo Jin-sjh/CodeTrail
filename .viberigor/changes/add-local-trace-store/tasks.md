@@ -49,7 +49,7 @@
     - 同一主会话里 `origin_session_id` 不等于文件名的轮次（fixture 第 30 行开始的那一轮）`is_copy = 1`，子 agent 的轮次 `is_copy = 0`。
   - Depends on: 1.2
 
-- [ ] 1.4 按文件增量采集
+- [x] 1.4 按文件增量采集
   - Files: `src-tauri/src/store/ingest.rs`、`src-tauri/src/store/mod.rs`
   - Steps:
     - 先写会失败的测试。

@@ -1,10 +1,159 @@
 //! 采集：把解析器输出的会话写进库（design.md D4–D6）。
 
-use rusqlite::{params, Transaction};
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
-use super::StoreError;
-use crate::trace::model::{ParseStatus, TraceSession};
+use super::{schema, IngestReport, StoreError, MASK_VERSION};
+use crate::trace::claude_code::{parse_session_file, SessionFile, PARSER_NAME, PARSER_VERSION};
+use crate::trace::model::{ParseStatus, SourceKind, TraceSession};
+
+/// 采集一批来源文件（D5、D8）：没有变化的跳过，有变化、新出现或上次失败的整份重新解析并替换。
+/// 每个文件一个事务；单个文件读取失败只记在它自己的行上。打不开库时整次失败，原因写进 `error`。
+pub fn ingest_files(db_path: &Path, files: &[SessionFile], now_ms: i64) -> IngestReport {
+    let mut report = IngestReport { started_at_ms: now_ms, ..Default::default() };
+    if let Err(e) = ingest_files_into(db_path, files, now_ms, &mut report) {
+        report.error = Some(e.to_string());
+    }
+    report.finished_at_ms = now_ms.max(super::now_ms());
+    report
+}
+
+/// 库里记下的一个来源文件的指纹（D5）。
+struct Fingerprint {
+    size: Option<i64>,
+    mtime_ms: Option<i64>,
+    parser_name: Option<String>,
+    parser_version: Option<i64>,
+    mask_version: Option<i64>,
+    status: String,
+    missing: bool,
+}
+
+fn ingest_files_into(
+    db_path: &Path,
+    files: &[SessionFile],
+    now_ms: i64,
+    report: &mut IngestReport,
+) -> Result<(), StoreError> {
+    let mut conn = schema::open(db_path)?;
+    for file in files {
+        report.files_total += 1;
+        let path = file.path.to_string_lossy().into_owned();
+        // 先 stat 后读：两者之间文件又被追加时，下次的大小会不同，自然再采一次（D5）。
+        let stat = std::fs::metadata(&file.path).and_then(|m| {
+            if m.is_file() {
+                Ok((m.len() as i64, mtime_ms(&m)))
+            } else {
+                Err(std::io::Error::other("不是普通文件"))
+            }
+        });
+        let (size, mtime) = match stat {
+            Ok(v) => v,
+            Err(e) => {
+                record_failure(&conn, &path, &format!("无法读取文件信息: {}", e))?;
+                report.files_failed += 1;
+                continue;
+            }
+        };
+        if let Some(fp) = fingerprint(&conn, &path)? {
+            let unchanged = fp.size == Some(size)
+                && fp.mtime_ms == Some(mtime)
+                && fp.parser_name.as_deref() == Some(PARSER_NAME)
+                && fp.parser_version == Some(PARSER_VERSION as i64)
+                && fp.mask_version == Some(MASK_VERSION as i64)
+                && fp.status != "failed"
+                && !fp.missing;
+            if unchanged {
+                report.files_skipped += 1;
+                continue;
+            }
+        }
+        let session = match parse_session_file(&file.path, &file.kind) {
+            Ok(s) => s,
+            Err(e) => {
+                record_failure(&conn, &path, &format!("无法读取文件: {}", e))?;
+                report.files_failed += 1;
+                continue;
+            }
+        };
+        let status = match session.status {
+            ParseStatus::Full => "ok",
+            ParseStatus::MetadataOnly { .. } => "metadata_only",
+        };
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO source_files (source, path, size, mtime_ms, parser_name, parser_version, mask_version,
+                status, error, missing, last_ingested_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 0, ?9)
+             ON CONFLICT(path) DO UPDATE SET
+                source = excluded.source, size = excluded.size, mtime_ms = excluded.mtime_ms,
+                parser_name = excluded.parser_name, parser_version = excluded.parser_version,
+                mask_version = excluded.mask_version, status = excluded.status, error = NULL,
+                missing = 0, last_ingested_at_ms = excluded.last_ingested_at_ms",
+            params![
+                enum_str(&session.source),
+                path,
+                size,
+                mtime,
+                PARSER_NAME,
+                PARSER_VERSION,
+                MASK_VERSION,
+                status,
+                now_ms
+            ],
+        )?;
+        let file_id: i64 = tx.query_row("SELECT id FROM source_files WHERE path = ?1", [&path], |r| r.get(0))?;
+        tx.execute("DELETE FROM sessions WHERE file_id = ?1", [file_id])?;
+        let counts = write_session(&tx, file_id, &session)?;
+        tx.commit()?;
+        report.files_processed += 1;
+        report.turns_written += counts.turns;
+        report.actions_written += counts.actions;
+    }
+    Ok(())
+}
+
+fn mtime_ms(m: &std::fs::Metadata) -> i64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn fingerprint(conn: &Connection, path: &str) -> Result<Option<Fingerprint>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT size, mtime_ms, parser_name, parser_version, mask_version, status, missing
+             FROM source_files WHERE path = ?1",
+            [path],
+            |r| {
+                Ok(Fingerprint {
+                    size: r.get(0)?,
+                    mtime_ms: r.get(1)?,
+                    parser_name: r.get(2)?,
+                    parser_version: r.get(3)?,
+                    mask_version: r.get(4)?,
+                    status: r.get(5)?,
+                    missing: r.get(6)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// 读取失败（D8）：保留库里原有的内容和指纹，只标记失败并写原因，下次采集会重试。
+fn record_failure(conn: &Connection, path: &str, error: &str) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO source_files (source, path, status, error, missing)
+         VALUES (?1, ?2, 'failed', ?3, 0)
+         ON CONFLICT(path) DO UPDATE SET status = 'failed', error = excluded.error, missing = 0",
+        params![enum_str(&SourceKind::ClaudeCode), path, error],
+    )?;
+    Ok(())
+}
 
 /// 一次写入的行数。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +555,206 @@ mod tests {
             )
             .unwrap();
         assert!(sub_turns > 0);
+    }
+
+    // ── 任务 1.4：按文件增量采集 ──
+
+    use crate::trace::claude_code::SessionFile;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// 把主会话和 agent-a1 复制进临时目录，返回两个来源文件。
+    fn copy_fixtures(dir: &TempDir) -> Vec<SessionFile> {
+        let root = dir.0.join("projects").join("demo");
+        let sub = root.join("demo-session-0001").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        let main = root.join("demo-session-0001.jsonl");
+        std::fs::copy(fixture("main/demo-session-0001.jsonl"), &main).unwrap();
+        let agent = sub.join("agent-a1.jsonl");
+        let (src, _) = subagent("agent-a1");
+        std::fs::copy(src, &agent).unwrap();
+        let meta = sub.join("agent-a1.meta.json");
+        std::fs::copy(fixture("main/demo-session-0001/subagents/agent-a1.meta.json"), &meta).unwrap();
+        vec![
+            SessionFile { path: main, kind: SessionKind::Main },
+            SessionFile {
+                path: agent,
+                kind: SessionKind::Subagent { parent_session_id: "demo-session-0001".into(), meta_path: Some(meta) },
+            },
+        ]
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {}", table), [], |r| r.get(0)).unwrap()
+    }
+
+    fn table_counts(db: &Path) -> [i64; 4] {
+        let conn = Connection::open(db).unwrap();
+        ["sessions", "turns", "actions", "file_touches"].map(|t| count(&conn, t))
+    }
+
+    fn path_str(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    fn file_row(db: &Path, path: &Path) -> (String, Option<String>, Option<i64>) {
+        let conn = Connection::open(db).unwrap();
+        conn.query_row(
+            "SELECT status, error, size FROM source_files WHERE path = ?1",
+            [path_str(path)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    fn turn_count(db: &Path, path: &Path) -> usize {
+        session_by_path(&Connection::open(db).unwrap(), &path_str(path)).unwrap().turns.len()
+    }
+
+    // 规格 trace-store「重复采集」
+    #[test]
+    fn second_ingest_skips_unchanged_files() {
+        let dir = TempDir::new("ingest_repeat");
+        let files = copy_fixtures(&dir);
+        let first = ingest_files(&dir.db(), &files, NOW);
+        assert_eq!(first.error, None);
+        assert_eq!((first.files_total, first.files_processed, first.files_skipped, first.files_failed), (2, 2, 0, 0));
+        assert!(first.turns_written > 0 && first.actions_written > 0);
+        let before = table_counts(&dir.db());
+        assert!(before[0] == 2 && before[1] > 0 && before[2] > 0 && before[3] > 0, "{:?}", before);
+        let second = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((second.files_processed, second.files_skipped, second.turns_written), (0, 2, 0));
+        assert_eq!(table_counts(&dir.db()), before);
+    }
+
+    // 规格 trace-store「文件追加了内容」
+    #[test]
+    fn appended_file_is_reprocessed_without_duplicates() {
+        let dir = TempDir::new("ingest_append");
+        let files = copy_fixtures(&dir);
+        ingest_files(&dir.db(), &files, NOW);
+        let main = &files[0].path;
+        let turns_before = turn_count(&dir.db(), main);
+        let record = concat!(
+            r#"{"parentUuid":"u-023","isSidechain":false,"type":"user","uuid":"u-900","#,
+            r#""timestamp":"2026-03-01T10:01:00.000Z","sessionId":"demo-session-0001","#,
+            r#""message":{"role":"user","content":"追加的问题"}}"#,
+            "\n"
+        );
+        let mut content = std::fs::read_to_string(main).unwrap();
+        content.push_str(record);
+        std::fs::write(main, content).unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((r.files_processed, r.files_skipped), (1, 1));
+        let conn = Connection::open(dir.db()).unwrap();
+        let back = session_by_path(&conn, &path_str(main)).unwrap();
+        assert_eq!(back.turns.len(), turns_before + 1);
+        assert_eq!(back.turns.last().unwrap().user_text.as_deref(), Some("追加的问题"));
+        assert_eq!(count(&conn, "sessions"), 2, "整份替换，不重复");
+        let dup: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM (SELECT record_id FROM turns WHERE record_id IS NOT NULL
+                 GROUP BY session_id, record_id HAVING COUNT(*) > 1)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dup, 0);
+    }
+
+    // 规格 trace-store「解析器版本变化」；遮蔽规则版本同理（D5）
+    #[test]
+    fn parser_or_mask_version_change_reprocesses() {
+        let dir = TempDir::new("ingest_version");
+        let files = copy_fixtures(&dir);
+        ingest_files(&dir.db(), &files, NOW);
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute(
+            "UPDATE source_files SET parser_version = parser_version - 1 WHERE path = ?1",
+            [path_str(&files[0].path)],
+        )
+        .unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((r.files_processed, r.files_skipped), (1, 1));
+        conn.execute(
+            "UPDATE source_files SET mask_version = mask_version - 1 WHERE path = ?1",
+            [path_str(&files[1].path)],
+        )
+        .unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 2);
+        assert_eq!((r.files_processed, r.files_skipped), (1, 1));
+        let r = ingest_files(&dir.db(), &files, NOW + 3);
+        assert_eq!((r.files_processed, r.files_skipped), (0, 2), "重采后指纹已更新");
+    }
+
+    // 规格 trace-store「上次失败的文件」
+    #[test]
+    fn failed_file_is_retried_and_flag_cleared() {
+        let dir = TempDir::new("ingest_retry");
+        let path = dir.0.join("x.jsonl");
+        std::fs::create_dir_all(&path).unwrap(); // 同名目录：读取失败
+        let files = vec![SessionFile { path: path.clone(), kind: SessionKind::Main }];
+        let r = ingest_files(&dir.db(), &files, NOW);
+        assert_eq!((r.files_processed, r.files_failed), (0, 1));
+        let (status, error, size) = file_row(&dir.db(), &path);
+        assert_eq!(status, "failed");
+        assert!(error.is_some());
+        assert_eq!(size, None, "失败时不记录大小");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::copy(fixture("main/demo-session-0001.jsonl"), &path).unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((r.files_processed, r.files_failed), (1, 0));
+        let (status, error, _) = file_row(&dir.db(), &path);
+        assert_eq!((status.as_str(), error), ("ok", None));
+    }
+
+    // D5：上次失败的文件即使大小和修改时间都没变也重试
+    #[test]
+    fn failed_status_alone_forces_retry() {
+        let dir = TempDir::new("ingest_failed_flag");
+        let files = copy_fixtures(&dir);
+        ingest_files(&dir.db(), &files, NOW);
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute(
+            "UPDATE source_files SET status = 'failed', error = 'x' WHERE path = ?1",
+            [path_str(&files[0].path)],
+        )
+        .unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((r.files_processed, r.files_skipped), (1, 1));
+        assert_eq!(file_row(&dir.db(), &files[0].path).0, "ok");
+    }
+
+    // 规格 trace-store「一个文件读不了」：原有内容保留，指纹不更新
+    #[test]
+    fn read_failure_keeps_previous_content() {
+        let dir = TempDir::new("ingest_keep");
+        let files = copy_fixtures(&dir);
+        ingest_files(&dir.db(), &files, NOW);
+        let main = &files[0].path;
+        let (_, _, size_before) = file_row(&dir.db(), main);
+        let turns_before = turn_count(&dir.db(), main);
+        std::fs::remove_file(main).unwrap();
+        std::fs::create_dir(main).unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((r.files_failed, r.files_skipped), (1, 1));
+        let (status, error, size) = file_row(&dir.db(), main);
+        assert_eq!(status, "failed");
+        assert!(error.is_some());
+        assert_eq!(size, size_before);
+        assert_eq!(turn_count(&dir.db(), main), turns_before);
+    }
+
+    // D8：打不开库属于整次失败
+    #[test]
+    fn unopenable_db_fails_the_whole_run() {
+        let dir = TempDir::new("ingest_bad_db");
+        let files = copy_fixtures(&dir);
+        let blocker = dir.0.join("not-a-dir");
+        std::fs::write(&blocker, "x").unwrap();
+        let r = ingest_files(&blocker.join("trace.db"), &files, NOW);
+        assert!(r.error.is_some());
+        assert_eq!((r.files_processed, r.files_failed), (0, 0));
     }
 
     #[test]
