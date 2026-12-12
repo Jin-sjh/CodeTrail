@@ -1,13 +1,62 @@
 //! 采集：把解析器输出的会话写进库（design.md D4–D6）。
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::{schema, IngestReport, StoreError, MASK_VERSION};
-use crate::trace::claude_code::{parse_session_file, SessionFile, PARSER_NAME, PARSER_VERSION};
+use crate::trace::claude_code::{
+    discover_session_files_with_errors, parse_session_file, SessionFile, PARSER_NAME, PARSER_VERSION,
+};
 use crate::trace::model::{ParseStatus, SourceKind, TraceSession};
+
+/// 采集会话根目录下的全部会话文件（D7）：根目录读不了时整次失败、库不变；
+/// 遍历没有出错时，把库里有、这次没列出的文件标记为“来源已不存在”，内容保留。
+pub fn ingest_root(db_path: &Path, root: &Path, now_ms: i64) -> IngestReport {
+    let mut report = IngestReport { started_at_ms: now_ms, ..Default::default() };
+    if let Err(e) = std::fs::read_dir(root) {
+        report.error = Some(format!("无法读取会话目录: {}", e));
+        report.finished_at_ms = now_ms.max(super::now_ms());
+        return report;
+    }
+    let (files, walk_errors) = discover_session_files_with_errors(root);
+    report.walk_errors = walk_errors;
+    let present: HashSet<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
+    let run = (|| -> Result<(), StoreError> {
+        let mut conn = ingest_files_into(db_path, &files, now_ms, &mut report)?;
+        let tx = conn.transaction()?;
+        report.files_newly_missing = mark_missing(&tx, &present, walk_errors)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(e) = run {
+        report.error = Some(e.to_string());
+    }
+    report.finished_at_ms = now_ms.max(super::now_ms());
+    report
+}
+
+/// 把 `present` 之外、还没标记的来源文件标记为“来源已不存在”，返回新标记数。
+/// `walk_errors` 大于 0 时什么都不做：没列出来不代表不存在（D7）。
+pub(crate) fn mark_missing(tx: &Transaction, present: &HashSet<String>, walk_errors: u32) -> Result<u32, StoreError> {
+    if walk_errors > 0 {
+        return Ok(0);
+    }
+    let known: Vec<(i64, String)> = tx
+        .prepare("SELECT id, path FROM source_files WHERE missing = 0")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut marked = 0;
+    for (id, path) in known {
+        if !present.contains(&path) {
+            tx.execute("UPDATE source_files SET missing = 1 WHERE id = ?1", [id])?;
+            marked += 1;
+        }
+    }
+    Ok(marked)
+}
 
 /// 采集一批来源文件（D5、D8）：没有变化的跳过，有变化、新出现或上次失败的整份重新解析并替换。
 /// 每个文件一个事务；单个文件读取失败只记在它自己的行上。打不开库时整次失败，原因写进 `error`。
@@ -36,7 +85,7 @@ fn ingest_files_into(
     files: &[SessionFile],
     now_ms: i64,
     report: &mut IngestReport,
-) -> Result<(), StoreError> {
+) -> Result<Connection, StoreError> {
     let mut conn = schema::open(db_path)?;
     for file in files {
         report.files_total += 1;
@@ -117,7 +166,7 @@ fn ingest_files_into(
     let tx = conn.transaction()?;
     report.duplicate_identities = recompute_canonical(&tx)?;
     tx.commit()?;
-    Ok(())
+    Ok(conn)
 }
 
 /// 对全库重算每个身份的有效那份（D6），返回有不止一份的身份数。
@@ -1017,6 +1066,80 @@ mod tests {
             .unwrap();
         assert!(total >= 2, "两份文件里都有隐式轮次");
         assert_eq!(valid, total);
+    }
+
+    // ── 任务 2.2：发现文件与来源已不存在 ──
+
+    fn missing_flag(db: &Path, path: &Path) -> bool {
+        Connection::open(db)
+            .unwrap()
+            .query_row("SELECT missing FROM source_files WHERE path = ?1", [path_str(path)], |r| r.get(0))
+            .unwrap()
+    }
+
+    // 规格 trace-store「来源文件被删除」「来源文件重新出现」
+    #[test]
+    fn deleted_source_is_kept_and_marked_then_cleared_when_it_returns() {
+        let dir = TempDir::new("missing_cycle");
+        let files = copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        let r = ingest_root(&dir.db(), &root, NOW);
+        assert_eq!((r.error.as_deref(), r.files_total, r.files_processed, r.walk_errors), (None, 2, 2, 0));
+        let agent = &files[1].path;
+        let saved = std::fs::read(agent).unwrap();
+        let turns_before = turn_count(&dir.db(), agent);
+        std::fs::remove_file(agent).unwrap();
+        let r = ingest_root(&dir.db(), &root, NOW + 1);
+        assert_eq!((r.files_total, r.files_skipped, r.files_newly_missing), (1, 1, 1));
+        assert!(missing_flag(&dir.db(), agent));
+        assert_eq!(turn_count(&dir.db(), agent), turns_before, "内容保留");
+        let valid: i64 = Connection::open(dir.db())
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM canonical_turns t JOIN sessions s ON s.id = t.session_id
+                 JOIN source_files f ON f.id = s.file_id WHERE f.missing = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(valid > 0, "不存在的来源照常参与有效份");
+        let r = ingest_root(&dir.db(), &root, NOW + 2);
+        assert_eq!(r.files_newly_missing, 0, "已标记的不重复计数");
+        std::fs::write(agent, saved).unwrap();
+        let r = ingest_root(&dir.db(), &root, NOW + 3);
+        assert_eq!((r.files_processed, r.files_skipped), (1, 1));
+        assert!(!missing_flag(&dir.db(), agent));
+    }
+
+    // 规格 trace-store「会话根目录读不了」
+    #[test]
+    fn unreadable_root_fails_without_marking_anything() {
+        let dir = TempDir::new("missing_root");
+        copy_fixtures(&dir);
+        ingest_root(&dir.db(), &dir.0.join("projects"), NOW);
+        let r = ingest_root(&dir.db(), &dir.0.join("no-such-root"), NOW + 1);
+        let err = r.error.expect("整次失败");
+        assert!(err.contains("会话目录"), "{}", err);
+        assert_eq!(r.files_total, 0);
+        let marked: i64 = Connection::open(dir.db())
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM source_files WHERE missing = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(marked, 0);
+    }
+
+    // D7：遍历出错时不做“不存在”标记
+    #[test]
+    fn walk_errors_suppress_missing_marks() {
+        let dir = TempDir::new("missing_walk");
+        let files = copy_fixtures(&dir);
+        ingest_files(&dir.db(), &files, NOW);
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let tx = conn.transaction().unwrap();
+        assert_eq!(mark_missing(&tx, &HashSet::new(), 1).unwrap(), 0);
+        let n: i64 = tx.query_row("SELECT COUNT(*) FROM source_files WHERE missing = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(mark_missing(&tx, &HashSet::new(), 0).unwrap(), 2);
     }
 
     #[test]

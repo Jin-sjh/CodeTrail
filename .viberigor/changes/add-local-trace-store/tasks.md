@@ -90,7 +90,7 @@
     - 改坏复核：把排序的第一条（不是复制来的优先）去掉，确认“原会话后来才出现”的测试失败。
   - Depends on: 1.4
 
-- [ ] 2.2 发现文件与来源已不存在
+- [x] 2.2 发现文件与来源已不存在
   - Files: `src-tauri/src/trace/claude_code.rs`、`src-tauri/src/store/ingest.rs`、`src-tauri/src/store/mod.rs`
   - Steps:
     - 先写会失败的测试。

@@ -31,6 +31,10 @@ pub struct IngestReport {
     pub files_skipped: u32,
     /// 读取失败的文件数。
     pub files_failed: u32,
+    /// 这次新标记为“来源已不存在”的文件数（D7）。
+    pub files_newly_missing: u32,
+    /// 列文件时遍历出错的次数；大于 0 时这次不做“不存在”标记（D7）。
+    pub walk_errors: u32,
     pub turns_written: u32,
     pub actions_written: u32,
     /// 采集后库里有不止一份的身份数（轮次按记录标识、动作按调用标识，D6）。
