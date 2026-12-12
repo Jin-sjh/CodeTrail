@@ -3,7 +3,7 @@
 //! 这里的函数只接受路径参数，不依赖 Tauri；应用在 `main.rs` 里取目录后调用。
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +15,7 @@ pub mod schema;
 
 /// 应用的 identifier，必须与 `tauri.conf.json` 一致（有测试核对）。
 /// 不经过 Tauri 的程序（N7）用它算出库的位置。
+#[allow(dead_code)] // N7 使用；应用里经 Tauri 的 app_local_data_dir 取目录
 pub const IDENTIFIER: &str = "com.codetrail.app";
 /// 库文件名。
 pub const DB_FILE_NAME: &str = "trace.db";
@@ -133,6 +134,37 @@ impl Drop for IngestGuard {
     }
 }
 
+/// Claude Code 的会话根目录 `~/.claude/projects`；取不到用户目录时为空。
+pub fn claude_projects_root() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".claude").join("projects"))
+}
+
+/// 应用里的一次采集（启动、立即采集、重建共用）：在调用方已占用的守卫下运行，
+/// 结束时记下结果并释放标记。会阻塞，调用方放在阻塞线程里。
+pub fn run_ingest(guard: IngestGuard, db_path: &Path, root: Option<&Path>, trigger: IngestTrigger) -> IngestReport {
+    let started = now_ms();
+    let mut report = match root {
+        None => IngestReport {
+            started_at_ms: started,
+            finished_at_ms: started,
+            error: Some("找不到用户目录，无法定位 Claude Code 的会话目录".into()),
+            ..Default::default()
+        },
+        Some(root) => match trigger {
+            IngestTrigger::Rebuild => ingest::rebuild(db_path, root, started).unwrap_or_else(|e| IngestReport {
+                started_at_ms: started,
+                finished_at_ms: now_ms(),
+                error: Some(e.to_string()),
+                ..Default::default()
+            }),
+            _ => ingest::ingest_root(db_path, root, started),
+        },
+    };
+    report.trigger = trigger;
+    guard.finish(report.clone());
+    report
+}
+
 /// 当前时间（UTC 毫秒）。
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -142,6 +174,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// 不经过 Tauri 时库所在的目录：`<本地数据目录>/<identifier>`，与 Tauri 的 `app_local_data_dir()` 相同。
+#[allow(dead_code)] // N7 使用
 pub fn default_db_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join(IDENTIFIER))
 }
@@ -272,6 +305,21 @@ mod tests {
         let v = serde_json::to_value(IngestReport { trigger: IngestTrigger::Rebuild, ..Default::default() }).unwrap();
         assert_eq!(v["trigger"], "rebuild");
         assert!(v.get("files_newly_missing").is_some() && v.get("duplicate_identities").is_some());
+    }
+
+    #[test]
+    fn run_ingest_records_the_report_and_releases_the_flag() {
+        let dir = test_util::TempDir::new("run_ingest");
+        let state = IngestState::default();
+        let missing_root = dir.0.join("no-such-root");
+        let r = run_ingest(state.try_begin().unwrap(), &dir.db(), Some(&missing_root), IngestTrigger::Rebuild);
+        assert_eq!(r.trigger, IngestTrigger::Rebuild);
+        assert!(r.error.as_deref().unwrap().contains("会话目录"));
+        let s = state.status();
+        assert!(!s.running);
+        assert_eq!(s.last, Some(r));
+        let r = run_ingest(state.try_begin().unwrap(), &dir.db(), None, IngestTrigger::Startup);
+        assert_eq!((r.trigger, r.error.is_some()), (IngestTrigger::Startup, true));
     }
 
     #[test]

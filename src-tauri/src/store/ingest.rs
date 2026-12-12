@@ -129,8 +129,10 @@ pub(crate) fn mark_missing(tx: &Transaction, present: &HashSet<String>, walk_err
     Ok(marked)
 }
 
+// 核心入口接受文件列表（D5），测试直接传入构造的列表；应用经 ingest_root 调用同一套流程
 /// 采集一批来源文件（D5、D8）：没有变化的跳过，有变化、新出现或上次失败的整份重新解析并替换。
 /// 每个文件一个事务；单个文件读取失败只记在它自己的行上。打不开库时整次失败，原因写进 `error`。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ingest_files(db_path: &Path, files: &[SessionFile], now_ms: i64) -> IngestReport {
     let mut report = IngestReport { started_at_ms: now_ms, ..Default::default() };
     if let Err(e) = ingest_files_into(db_path, files, now_ms, &mut report) {

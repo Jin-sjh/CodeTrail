@@ -77,6 +77,8 @@ pub struct SessionFile {
 /// 列出 Claude Code 会话目录（`~/.claude/projects`）下的全部会话文件（design.md D8）：
 /// `<项目目录>/<会话>.jsonl` 是主会话，`<项目目录>/<会话>/subagents/agent-*.jsonl` 是子 agent。
 /// 只读。目录不存在或读不了的部分直接跳过；结果按路径排序。
+// 应用改用带出错数的版本（N2 D7）；这个函数行为不变，留给测试和只需要文件列表的调用方
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn discover_session_files(projects_root: &Path) -> Vec<SessionFile> {
     discover_session_files_with_errors(projects_root).0
 }

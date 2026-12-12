@@ -153,7 +153,7 @@
     - 「查询采集状态」：`finish` 之后 `status()` 返回这次的开始与结束时间、各项文件数和遮蔽处数。
   - Depends on: 2.5
 
-- [ ] 3.2 接入应用：启动时采集与三个命令
+- [x] 3.2 接入应用：启动时采集与三个命令
   - Files: `src-tauri/src/main.rs`、`src-tauri/src/store/mod.rs`
   - Steps:
     - `main()` 增加 `.manage(IngestState::default())` 和 `setup` 钩子：用 `app.path().app_local_data_dir()` 取目录，同步 `try_begin()` 拿到守卫，再用 `tauri::async_runtime::spawn_blocking` 在后台调用 `ingest_root`，结束时 `finish`（D10）。
