@@ -77,11 +77,27 @@ pub struct SessionFile {
 /// 列出 Claude Code 会话目录（`~/.claude/projects`）下的全部会话文件（design.md D8）：
 /// `<项目目录>/<会话>.jsonl` 是主会话，`<项目目录>/<会话>/subagents/agent-*.jsonl` 是子 agent。
 /// 只读。目录不存在或读不了的部分直接跳过；结果按路径排序。
+// 应用改用带出错数的版本（N2 D7）；这个函数行为不变，留给测试和只需要文件列表的调用方
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn discover_session_files(projects_root: &Path) -> Vec<SessionFile> {
+    discover_session_files_with_errors(projects_root).0
+}
+
+/// 同 `discover_session_files`，另外返回遍历时出错的次数（读不了的目录、根目录不存在等）。
+/// 出错数大于 0 时，调用方不能把“没列出来”当成“已不存在”（N2 design.md D7）。
+pub fn discover_session_files_with_errors(projects_root: &Path) -> (Vec<SessionFile>, u32) {
     let mut files = Vec::new();
+    let mut errors = 0u32;
     // 主会话在第 2 层，子 agent 在第 4 层
     let walker = walkdir::WalkDir::new(projects_root).min_depth(2).max_depth(4);
-    for entry in walker.into_iter().filter_map(Result::ok) {
+    for entry in walker.into_iter() {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => {
+                errors += 1;
+                continue;
+            }
+        };
         let path = entry.path();
         if !entry.file_type().is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
@@ -103,7 +119,7 @@ pub fn discover_session_files(projects_root: &Path) -> Vec<SessionFile> {
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
+    (files, errors)
 }
 
 /// `<会话>/subagents/agent-X.jsonl` 对应的子 agent 信息；路径不是这个形状时为空。
@@ -1429,7 +1445,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("codetrail-trace-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let source = fixture("");
-        for entry in walkdir::WalkDir::new(&source).into_iter().map(Result::unwrap) {
+        // store/ 是 N2 跨文件场景的 fixture，由 store 模块的测试自己摆放，不属于这里的目录结构
+        let walker = walkdir::WalkDir::new(&source).into_iter().filter_entry(|e| e.file_name() != "store");
+        for entry in walker.map(Result::unwrap) {
             let target = root.join(entry.path().strip_prefix(&source).unwrap());
             if entry.file_type().is_dir() {
                 std::fs::create_dir_all(&target).unwrap();
@@ -1520,6 +1538,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert!(discover_session_files(&root).is_empty());
         assert!(!root.exists(), "发现不创建任何东西");
+    }
+
+    // N2 D7：遍历出错要计数，调用方据此不做“不存在”标记
+    #[test]
+    fn discover_with_errors_counts_walk_errors() {
+        let root = std::env::temp_dir().join(format!("codetrail-trace-missing2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (files, errors) = discover_session_files_with_errors(&root);
+        assert!(files.is_empty());
+        assert_eq!(errors, 1, "根目录不存在算一次遍历出错");
+        let root = temp_projects_root("with-errors");
+        let (files, errors) = discover_session_files_with_errors(&root);
+        assert_eq!(errors, 0);
+        assert_eq!(files, discover_session_files(&root));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 冒烟运行（design.md D10，proposal 验收第 8 条）：只读地解析本机真实的会话目录。

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 // 路径范围校验与密钥遮蔽
 mod security;
-// trace 目前只被测试调用；N2 接入后移除这个 allow
-#[cfg_attr(not(test), allow(dead_code))]
+// 统一 Trace 模型与 Claude Code 会话解析（N1、N3）
 mod trace;
+// 本地 Trace 库（N2）
+mod store;
 
 // ── 数据结构 ─────────────────────────────────
 
@@ -2006,10 +2007,90 @@ mod access_tests {
     }
 }
 
+// ── 本地 Trace 库（N2）────────────────────────────
+
+/// 库文件的位置：应用本地数据目录下的 `trace.db`（design.md D2）。
+fn trace_db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    app.path()
+        .app_local_data_dir()
+        .map(|d| d.join(store::DB_FILE_NAME))
+        .map_err(|e| format!("找不到应用数据目录: {}", e))
+}
+
+/// 拿到守卫后在阻塞线程里采集；整次失败时把原因作为错误返回。
+async fn run_trace_ingest(
+    app: tauri::AppHandle,
+    state: &store::IngestState,
+    trigger: store::IngestTrigger,
+) -> Result<store::IngestReport, String> {
+    let guard = state.try_begin().map_err(|e| e.to_string())?;
+    let db = trace_db_path(&app)?;
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        store::run_ingest(guard, &db, store::claude_projects_root().as_deref(), trigger)
+    })
+    .await
+    .map_err(|e| format!("采集中途出错: {}", e))?;
+    match &report.error {
+        Some(e) => Err(e.clone()),
+        None => Ok(report),
+    }
+}
+
+#[tauri::command]
+async fn ingest_now(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, store::IngestState>,
+) -> Result<store::IngestReport, String> {
+    run_trace_ingest(app, state.inner(), store::IngestTrigger::Manual).await
+}
+
+#[tauri::command]
+async fn rebuild_trace_store(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, store::IngestState>,
+) -> Result<store::IngestReport, String> {
+    run_trace_ingest(app, state.inner(), store::IngestTrigger::Rebuild).await
+}
+
+#[tauri::command]
+async fn get_ingest_status(state: tauri::State<'_, store::IngestState>) -> Result<store::IngestStatus, String> {
+    Ok(state.status())
+}
+
+/// 启动时的后台采集（D10）：在这里同步占用标记，窗口出现时状态已经是“正在采集”。
+fn start_startup_ingest(app: &tauri::App) {
+    use tauri::Manager;
+    let state = app.state::<store::IngestState>();
+    let Ok(guard) = state.try_begin() else { return };
+    match trace_db_path(app.handle()) {
+        Ok(db) => {
+            tauri::async_runtime::spawn_blocking(move || {
+                store::run_ingest(guard, &db, store::claude_projects_root().as_deref(), store::IngestTrigger::Startup);
+            });
+        }
+        Err(e) => {
+            let now = store::now_ms();
+            guard.finish(store::IngestReport {
+                trigger: store::IngestTrigger::Startup,
+                started_at_ms: now,
+                finished_at_ms: now,
+                error: Some(e),
+                ..Default::default()
+            });
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(security::AccessScope::default())
+        .manage(store::IngestState::default())
+        .setup(|app| {
+            start_startup_ingest(app);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_cursor,
             scan_codebuddy,
@@ -2024,6 +2105,9 @@ fn main() {
             get_activity_logs,
             get_cursor_conversation_files,
             get_cursor_conversation_detail,
+            ingest_now,
+            rebuild_trace_store,
+            get_ingest_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -7,6 +7,8 @@ import App from './App'
 vi.mock('./utils/tauri', () => ({ invoke: vi.fn() }))
 // 工具页有 1000 多行，这里只验证页面切换，整体替换成占位
 vi.mock('./pages/Tools', () => ({ default: () => <div>工具页占位</div> }))
+// 设置页有自己的测试，这里同样替换成占位
+vi.mock('./pages/Settings', () => ({ default: () => <div>设置页占位</div> }))
 
 const mockInvoke = vi.mocked(invoke)
 
@@ -20,7 +22,7 @@ describe('App 页面切换', () => {
     render(<App />)
     expect(await screen.findByRole('heading', { name: '仪表盘' })).toBeInTheDocument()
     expect(screen.queryByText('工具页占位')).not.toBeInTheDocument()
-    expect(screen.queryByText('设置 - 开发中')).not.toBeInTheDocument()
+    expect(screen.queryByText('设置页占位')).not.toBeInTheDocument()
   })
 
   it('点击侧边栏的“工具管理”显示工具页', async () => {
@@ -34,14 +36,14 @@ describe('App 页面切换', () => {
     expect(screen.queryByRole('heading', { name: '仪表盘' })).not.toBeInTheDocument()
   })
 
-  it('点击侧边栏的“设置”显示开发中占位', async () => {
+  it('点击侧边栏的“设置”显示设置页', async () => {
     const user = userEvent.setup()
     render(<App />)
     await screen.findByRole('heading', { name: '仪表盘' })
 
     await user.click(screen.getByRole('button', { name: '设置' }))
 
-    expect(screen.getByText('设置 - 开发中')).toBeInTheDocument()
+    expect(screen.getByText('设置页占位')).toBeInTheDocument()
     expect(screen.queryByText('工具页占位')).not.toBeInTheDocument()
   })
 
