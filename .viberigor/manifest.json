@@ -26,9 +26,9 @@
     ".viberigor/workflow/templates/baseline-template.md": "sha256:21ef43da9e56f870676ac5800ad1dee91ac53472d4f974d425f4b52e39465417",
     ".viberigor/workflow/templates/overview-template.md": "sha256:34e713ae2ae2e557c67f131cac5ab0bf29119a16c4dc3ffe6fea38c62e794185",
     ".viberigor/workflow/templates/pr-template.md": "sha256:1c65887f184ed0b75ffec550f98a5bfd3c0a8b8c6dfcdc5b1985db9760175cae",
-    ".viberigor/rules/project.md": "sha256:8dd9531bf1a1bb32c52abc4eb41e62c45421b5f155b510538155cc79d199986f",
+    ".viberigor/rules/project.md": "sha256:f1eb1fd1d4a61f34754c383028c5d2a046c46d5770402f1940b242d065d6edc0",
     ".viberigor/rules/scopes/frontend.md": "sha256:b71791ad6bd0b599ae46c857db48693b8e9b6e6fc53a775e0bca77197f222bdd",
-    ".viberigor/rules/scopes/tauri-backend.md": "sha256:d8751c68c727789fb7ddfb23188b78f3e2924c5e79e084aa751d611ebfc10772",
+    ".viberigor/rules/scopes/tauri-backend.md": "sha256:a43c44c909998923f13332bf92de8e1803dbca463fea6fc2ab96d102f03c9f24",
     ".claude/rules/frontend.md": "sha256:bb31578be9fb577c5be5b83712235d41afc08548e0561eddefd968bdbfe59659",
     ".claude/rules/tauri-backend.md": "sha256:832d8e8b2db9f97cb002be3b6ce35b37fe7ddaac236e06932d1d0b524477b115",
     "CLAUDE.md#viberigor": "sha256:d9738ac870e32674d16163db04074e0a71a0279dc849fb35ffa8510f36aea712"

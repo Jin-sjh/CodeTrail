@@ -31,19 +31,29 @@
 | Cursor 对话（`:880–1072`） | `get_cursor_conversation_files`、`get_cursor_conversation_detail`：解析 `state.vscdb` 中的 composer 与 bubble | rusqlite | 两个命令，详情被工具页使用 |
 | 项目扫描（`:1074–1332`） | `scan_project_for_tool`、`scan_project_data`：遍历用户项目目录 | 文件系统 | 命令，被工具页使用 |
 | 单元测试（`:1333–1626`） | `#[cfg(test)]` 模块 | — | — |
-| 入口（`:1628–1648`） | 注册插件和 13 个命令 | tauri | 应用启动 |
+| 入口（`main()`） | 注册插件、`AccessScope` 与 `IngestState` 两个状态、启动时的后台采集和 16 个命令 | tauri | 应用启动 |
 
 `lib.rs` 只有注释，用于满足 `cdylib` 的 crate-type 要求，不含逻辑。
+
+v2 起，新功能放在 `main.rs` 之外的子模块里，不依赖 Tauri，测试直接传入临时目录：
+
+| 模块 | 职责 | 对外提供 |
+|---|---|---|
+| `trace/`（`model.rs`、`time.rs`、`claude_code.rs`） | 统一 Trace 模型；Claude Code 会话文件的发现与解析（N1、N3） | `TraceSession` 等类型、`discover_session_files_with_errors`、`parse_session_file` |
+| `store/`（`mod.rs`、`schema.rs`、`ingest.rs`、`mask.rs`） | 本地 Trace 库：建库与版本、按文件增量采集、跨文件有效份、入库遮蔽、删除并重建、采集状态（N2）。表结构见 [trace-schema.md](trace-schema.md) | `ingest_root`、`rebuild`、`run_ingest`、`IngestState` |
+
+`main.rs` 里与库有关的只有 `trace_db_path`（经 Tauri 取 `app_local_data_dir`）、三个命令和启动时的后台采集。
 
 ### 前端（`src/`）
 
 | 模块 | 职责 | 依赖 | 对外提供 |
 |---|---|---|---|
 | `main.tsx` | 挂载 React 根节点（`StrictMode`） | `App` | — |
-| `App.tsx` | 布局；用 `useState<TabType>` 切换页面 | `Sidebar`、`Dashboard`、`Tools` | — |
+| `App.tsx` | 布局；用 `useState<TabType>` 切换页面 | `Sidebar`、`Dashboard`、`Tools`、`Settings` | — |
 | `components/Sidebar.tsx` | 导航按钮 | `types.ts` | — |
 | `pages/Dashboard.tsx`（320 行） | 工具卡片、统计图表、活动趋势（模拟数据，见未验证事项） | `utils/tauri.ts`、`types.ts`、Recharts | — |
 | `pages/Tools.tsx`（1181 行） | 工具列表、项目数据、活动日志、目录浏览、文件查看与编辑、Cursor 对话详情 | `utils/tauri.ts`、`types.ts` | — |
+| `pages/Settings.tsx` | 本地 Trace 库的采集入口：最近一次结果、立即采集、删除并重建库（带确认层）；采集进行中每 2 秒查询一次状态 | `utils/tauri.ts`、`types.ts` | — |
 | `types.ts` | 与 Rust 结构体对应的 TypeScript 类型 | — | 被页面导入 |
 | `utils/tauri.ts` | 只重导出 `invoke`，是唯一的后端调用入口 | `@tauri-apps/api/core` | `invoke` |
 
@@ -94,6 +104,9 @@ CodeBuddy CN/automations.db ─┼──> 返回 serde 结构体                
 | `save_file_content` | `{ path, content }` | `void` | Tools |
 | `list_dir_contents` | `{ path }` | `FileInfo[]` | Tools |
 | `open_path` | `{ path }` | `void` | Tools |
+| `get_ingest_status` | 无 | `IngestStatus` | Settings |
+| `ingest_now` | 无 | `IngestReport`；已有采集在进行或整次失败时返回错误 | Settings |
+| `rebuild_trace_store` | 无 | `IngestReport`；失败时返回错误，原库不变 | Settings |
 
 参数对象用 camelCase，Tauri 自动对应 Rust 的 snake_case 参数名（如 `conversationId` → `conversation_id`）。这是现有调用的写法，`frontend.md` 也有要求。
 

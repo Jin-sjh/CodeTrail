@@ -171,19 +171,49 @@
 | `timestamps_missing` | 没有时间的对话记录（`user`、`assistant`）。标题等记录本来就没有时间，不计 |
 | `timestamps_invalid` | 时间无法解析的对话记录，范围同上 |
 
-## 跨文件去重（由 N2 实现）
+## 跨文件重复（N2 实现）
 
-续接或分叉一个 Claude Code 会话时，原会话的历史会被原样复制进新文件，记录标识、调用标识和原会话标识都不变。所以同一轮、同一个动作会出现在多个会话文件的解析结果里。解析器只在单个文件内去重；跨文件去重在入库时做，规则如下：
+续接或分叉一个 Claude Code 会话时，原会话的历史会被复制进新文件，记录标识和调用标识不变。所以同一轮、同一个动作会出现在多个会话文件的解析结果里。解析器只在单个文件内去重；跨文件的处理在入库时做（`store::ingest`，N2 design.md D6）：
 
-- 轮次的全局身份是 `(source, record_id)`，动作的全局身份是 `(source, call_id)`。同一身份只算一次。
-- 归属：`origin_session_id` 是记录自带的会话标识，用它判断一轮或一个动作是不是复制来的历史。要和“所在文件自己的会话标识”比，这个标识按文件种类取：
-  - 主会话：取 `source_session_id`。
+- 轮次的全局身份是 `(source, record_id)`，动作的全局身份是 `(source, call_id)`。
+- 每个文件的内容都完整入库，不在写入时跳过。每次采集结束后，对全库按身份分组，选出唯一有效的一份（`is_canonical = 1`）。下游只读有效的那份，库里的 `canonical_turns`、`canonical_actions` 两个视图固定了这个条件。
+- 是不是复制来的（`is_copy`）：`origin_session_id` 与“所在文件自己的会话标识”不同。这个标识按文件种类取：
+  - 主会话：取 `source_session_id`（文件名）。
   - 子 agent 会话（`parent` 不为空）：取 `parent.session_id`。子 agent 文件里的记录带的是父会话的标识，而 `source_session_id` 是 `agent-…` 这样的文件名，两者本来就不同，不能拿来比。
+- 组内选出有效那份的顺序：
+  1. 不是复制来的优先；
+  2. 所在会话开始得早的优先；
+  3. 开始时间相同时，来源文件创建得早的优先（取不到创建时间的排后）；
+  4. 来源路径小的优先；
+  5. 行的主键小的优先（只为让结果确定）。
+- 第 2、3 条用来认出改写了会话标识的分叉：这类分叉复制来的记录带的是新会话的标识，按第 1 条区分不出来；分叉复制来的记录又带着原来的时间，两个会话常常同时“开始”，所以还要看文件的创建时间。会话文件被复制或从备份恢复后创建时间会变，这时可能选到分叉那份，但仍然只有一份有效，也不丢数据。
+- 结果与文件的处理顺序无关。有效的那份所在的文件被改写、不再包含它时，下一次采集会在其余各份里重新选出一份。
+- 文件名与文件内会话标识不一致的“纯复制”主会话文件，内容全部是 `is_copy = 1`，有效的那份都在原会话下；不需要特殊处理。
+- `record_id` 为空的轮次（`implicit`）没有全局身份，总是有效。
+- 文件触达跟随动作，只读有效的动作，触达也就只算一次。
 
-  `origin_session_id` 与这个标识不同，才是复制来的历史，归属于 `origin_session_id` 指的那个会话。相同时，归属于所在文件对应的会话（子 agent 的记录归子 agent 会话，不归父会话）。
-- 少数主会话文件的文件名与文件内的会话标识不一致（阶段 2 核查时 104 个里有 5 个）。这种文件的每条记录都会被上面的规则判成“复制来的”，N2 实现时要单独处理，例如改用文件中出现最多的会话标识作为它自己的标识。
-- `record_id` 为空的轮次（`implicit`）没有全局身份，只属于所在文件。
-- 文件触达跟随动作，动作只算一次，触达也就只算一次。
+## 本地库（N2）
+
+采集结果存在应用本地数据目录下的 SQLite 库里：`<本地数据目录>/com.codetrail.app/trace.db`，Windows 上是 `%LOCALAPPDATA%\com.codetrail.app\trace.db`。桌面应用是唯一的写入方；以后的独立程序（N7）只读打开，路径用 `store::default_db_dir()` 的规则自己算。
+
+- 版本：`PRAGMA user_version`，现在是 1。读到更高的版本时不打开、不改动库文件。表结构以后只原地迁移，不删库重建：来源文件可能已被清理，库里的历史是唯一的副本。
+- 打开方式：WAL，`foreign_keys` 开启，`busy_timeout` 5 秒；每次采集各开各的连接。
+- 时间都是 UTC 毫秒；枚举存 snake_case 字符串；`Option` 为空存 NULL。
+
+| 表 | 一行是 | 主要的列 |
+|---|---|---|
+| `source_files` | 一个来源文件，也是采集进度 | `source`、`path`（唯一）、`size`、`mtime_ms`、`created_ms`、`parser_name`、`parser_version`、`mask_version`、`status`（`ok`、`metadata_only`、`failed`）、`error`、`missing`、`last_ingested_at_ms` |
+| `sessions` | 一个文件解析出的会话（`file_id` 唯一） | `TraceSession` 的字段；父链接拆成 `parent_session_id`、`parent_tool_call_id`、`parent_agent_id`、`parent_agent_type`；`models`、`observed_session_ids`、`diagnostics` 存 JSON 文本；`status_kind`、`status_reason`；`schema_version`；`source_path` |
+| `turns` | 一个轮次 | `session_id`、`source`、`idx`、`kind`、`record_id`、`origin_session_id`、`is_copy`、`is_canonical`、`started_at_ms`、`ended_at_ms`、`user_text`、`image_count`、`assistant_text`、`source_line` |
+| `actions` | 一个动作 | `turn_id`、`session_id`、`source`、`idx`（在轮次内的顺序）、`call_id`、`record_id`、`origin_session_id`、`is_copy`、`is_canonical`、`kind`、`tool_name`、`input`（JSON 文本）、`output`、`output_has_non_text`、`is_error`、`started_at_ms`、`completed_at_ms`、`source_line` |
+| `file_touches` | 一次文件触达 | `action_id`、`idx`、`path`、`access` |
+
+- 外键都是删除级联，每个外键子列都有索引；跨文件身份 `turns(source, record_id)`、`actions(source, call_id)` 有普通索引（不唯一）；另有按项目路径、开始时间、动作类型、触达路径的索引。
+- 视图：`canonical_turns`、`canonical_actions`，只含有效的那份。
+- 采集：按文件增量。`size`、`mtime_ms`、解析器版本、遮蔽版本都没变、上次没有失败、也没有标记为不存在的文件跳过；否则整份重新解析，在一个事务里替换这个文件原来的会话。读不了的文件记 `failed`，库里原有的内容保留，下次重试。
+- 来源已不存在：文件被删后，库里的内容保留，`missing = 1`，照常参与有效份的选择；会话根目录读不了、或列文件时遍历出错时，不做这个标记。
+- 入库遮蔽：会话标题、用户与助手文本、动作的输出和参数在写库之前遮蔽，规则沿用 `security` 模块（有文件触达的动作按目标文件是否为配置文件决定是否启用按键名遮蔽，其余一律启用）。遮蔽是尽力而为，不是安全边界。规则的版本是 `store::MASK_VERSION`，变化后现存的文件会重新采集。
+- 删除并重建：先完整采集到 `trace.db.rebuild`，成功后才换下原来的库；失败时原库不变。来源已被清理的会话在重建后不会再有。
 
 ## 版本与兼容
 

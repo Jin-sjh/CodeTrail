@@ -192,7 +192,7 @@
     - 运行后临时目录已删除。
   - Depends on: 3.2
 
-- [ ] 3.5 文档与规则
+- [x] 3.5 文档与规则
   - Files: `.viberigor/artifacts/project/architecture/trace-schema.md`、`.viberigor/artifacts/project/architecture/domain-model.md`、`.viberigor/artifacts/project/architecture/architecture.md`、`.viberigor/rules/project.md`、`.viberigor/rules/scopes/tauri-backend.md`、`.viberigor/manifest.json`
   - Steps:
     - `trace-schema.md`：新增“本地库”一节（表、列与模型字段的对应、索引、视图、`user_version`、`MASK_VERSION`、查询只读有效的那份）；把“跨文件去重”一节改写成 D6 的做法，删掉“改用出现最多的会话标识”的建议。
