@@ -68,19 +68,22 @@
 ## 2. 有效份、清理、失败、遮蔽与重建（CP2）
 
 - [ ] 2.1 跨文件有效份的重算
-  - Files: `src-tauri/src/store/ingest.rs`、`src-tauri/tests/fixtures/claude_code/store/`（新增虚构 fixture）
+  - Files: `src-tauri/src/store/ingest.rs`、`src-tauri/src/store/schema.rs`、`src-tauri/tests/fixtures/claude_code/store/`（新增虚构 fixture）
   - Steps:
     - 写 fixture：
       - 原会话 A；
       - 续接会话 B，复制 A 的前两轮（带 A 的会话标识）后再有自己的一轮；
       - 分叉会话 C，复制 A 的第一轮但改写成 C 的会话标识，开始时间晚于 A；
+      - 分叉会话 E，复制 A 的第一轮（带 A 的时间）并改写成 E 的会话标识，与 A 同时开始，文件名排在 A 前面；测试里把 E 的文件创建得比 A 晚。
       - 纯复制文件 D，内容全部来自 A。
     - 先写会失败的测试。
+    - `source_files` 加 `created_ms` 列（库仍是第 1 版，尚未发布），采集时写入 `Metadata::created()`，取不到时为空。
     - `recompute_canonical(tx)`：按 D6 的排序，用窗口函数对 `turns` 按 `(source, record_id)`、对 `actions` 按 `(source, call_id)` 重算 `is_canonical`；`record_id` 为空的轮次总是 1。每次 `ingest_files` 写完所有文件后在同一事务里调用。
   - Verify: `cargo test … store::ingest` 通过，覆盖规格场景：
     - 「续接会话复制了原会话的历史」：A、B 按两种顺序各采一次（用两份库），`canonical_turns`、`canonical_actions` 的内容相同，复制的两轮有效的那份在 A 下；
     - 「原会话后来才出现」：先只采 B，复制的两轮在 B 下有效且 `is_copy = 1`；再加入 A 后重采，改为在 A 下有效；
     - 「分叉改写了会话标识」：A、C 都采后，那一轮在 A 下有效；
+    - 「分叉与原会话同时开始」：A、E 都采后，那一轮在 A 下有效；改坏复核去掉创建时间这一条后它失败；
     - 「有效的那份消失」：把 A 改写成不含第一轮后重采，B 下的那份变为有效，`canonical_turns` 里仍有这一轮；
     - 「文件只含复制来的内容」：D 的轮次和动作都不是有效的那份；
     - 「没有记录标识的轮次」：隐式轮次总是有效。
