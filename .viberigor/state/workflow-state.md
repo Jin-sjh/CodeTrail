@@ -7,13 +7,13 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 9（v2 N2：add-local-trace-store）
 - 分支：main（PR #1 至 #5 全部已合并；阶段 6、7 的记录提交经用户同意于 2026-12-11 直接推送到 main，远端 main 在 f7d653b）
-- 当前阶段与步骤：v2 N2 阶段 4 已完成（15 个任务全部打勾），下一步阶段 5
+- 当前阶段与步骤：v2 N2 阶段 5 已完成（规格一致性、回归、独立审查与修复、验收条件逐条有证据），等用户确认
 - 当前需求及其目录：`.viberigor/changes/add-local-trace-store/`（需求来源 v2 的 N2）
 - 本任务起点提交与最近一次提交：起点 f7d653b，阶段 4 起点 9d4d1db；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005 暂缓
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户同意后进入阶段 5（规格一致性、回归、独立审查；规则里的测试数 189 更新为 190）
+- 下一动作：用户确认阶段 5 和两项未解决（多实例、启动采集 panic 后不显示失败）是否留给后续；之后进入阶段 6 交付（推送、开 PR 需用户同意）
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。

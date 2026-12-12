@@ -115,6 +115,19 @@
 
 | 验收条件 | 证据（测试名、命令输出或可观察结果） | 结论 |
 |---|---|---|
+| 1 首次采集建库，WAL，版本可查 | `new_db_uses_wal_version_1_and_foreign_keys`、`identifier_matches_tauri_conf`、`default_db_dir_ends_with_identifier`；手动验证时应用在本地数据目录下建库并显示采集结果 | 满足 |
+| 2 读回与解析结果一致 | `stored_sessions_read_back_equal_to_parser_output`（主会话、3 个子 agent、2 个降级 fixture 整体相等） | 满足 |
+| 3 重复采集不新增 | `second_ingest_skips_unchanged_files`；端到端第二次全部跳过 | 满足 |
+| 4 追加只重采这个文件 | `appended_file_is_reprocessed_without_duplicates` | 满足 |
+| 5 续接复制只有一份有效、与顺序无关、有效份消失后接替 | `resumed_session_copies_are_valid_under_the_original_in_either_order`、`when_the_valid_copy_disappears_another_takes_over`，以及分叉、纯复制、同时开始的 4 个测试 | 满足 |
+| 6 删除来源后仍可查并标记 | `deleted_source_is_kept_and_marked_then_cleared_when_it_returns`；端到端第三步 | 满足 |
+| 7 单个失败隔离、降级入库、根目录读不了不标记 | `one_bad_file_does_not_affect_the_batch`、`locked_file_fails_alone_and_is_retried_after_unlock`、`failed_file_is_retried_and_flag_cleared`、`unreadable_root_fails_without_marking_anything`、`walk_errors_suppress_missing_marks` | 满足 |
+| 8 库里无明文密钥，参数仍是 JSON | `secrets_never_reach_the_database_in_plain_text`（所有文本列和 checkpoint 后的库文件字节）、`sensitive_keys_are_replaced_whole_and_structure_stays_valid` | 满足 |
+| 9 重建一致，失败时原库不变 | `rebuild_reproduces_the_same_content`、`failed_rebuild_keeps_the_old_database`、`rebuild_with_an_unreadable_file_keeps_the_old_database`、`rebuild_while_database_is_open_keeps_it`、`interrupted_swap_is_restored_before_rebuild` | 满足 |
+| 10 不并发、中止后可再采 | `second_begin_while_running_is_busy`、`panic_while_running_releases_the_flag`、`run_ingest_records_the_report_and_releases_the_flag` | 满足（panic 后设置页看不到失败，见未覆盖的范围） |
+| 11 设置页按钮、结果、确认；手动验证 | `Settings.test.tsx` 8 个测试；用户 2026-12-12 在 `npm run tauri dev` 窗口里验证通过 | 满足 |
+| 12 真实数据冒烟 | 任务 3.4 与审查修复后各一次：没有变化的文件新增 0，记录数、重复身份数、库大小和耗时已记，临时库已删，只输出数字 | 满足 |
+| 13 全量检查 | `cargo test` 195 通过、2 忽略（原有 141 个都在其中且通过）；clippy 主目标与基线同为 7 个，`store/` 无警告；lint、`npm test`（27）、build 通过；没有新增或升级依赖，`npm audit` 0 个漏洞 | 满足 |
 
 ## 未覆盖的范围
 

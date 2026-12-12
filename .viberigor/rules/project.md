@@ -41,7 +41,7 @@
 依据：`package.json`、`tsconfig.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和现有源码。
 
 - 技术栈是 Tauri 2（Rust 后端）加 React 18、TypeScript（`strict`）、Vite 6、Tailwind CSS 3。前端与后端只通过 Tauri 命令（`invoke`）通信，契约的细节见两份目录规则。
-- 后端有 190 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，`src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试，`src-tauri/src/trace/` 的 Trace 模型与 Claude Code 解析测试，以及 `src-tauri/src/store/` 的本地 Trace 库测试；其中 2 个只在 Windows 上编译），另有 2 个默认跳过的冒烟测试；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写、设置页，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
+- 后端有 195 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，`src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试，`src-tauri/src/trace/` 的 Trace 模型与 Claude Code 解析测试，以及 `src-tauri/src/store/` 的本地 Trace 库测试；其中 3 个只在 Windows 上编译），另有 2 个默认跳过的冒烟测试；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写、设置页，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
 - 仓库里有历史遗留的受版本控制文件：`src-tauri/src/main.rs.bak`、`tsconfig.tsbuildinfo`、根目录的 QA 报告和 `figma-flow-visualization.html`。它们不在任何任务范围内时不动、不删，发现问题告诉用户。
 - 提交信息沿用现有历史的写法：`<类型>: <中文描述>`，如 `feat: 增强文件处理与数据可视化`。
 - 面向用户的界面文案和项目文档用中文。
@@ -102,9 +102,9 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 |---|---|---|
 | `src/**`（TypeScript、TSX、CSS） | `npm run lint`、`npm test`、`npm run build`（类型检查加构建） | 已写入 CI（三平台通过）；本机手工运行通过（2026-12-08） |
 | `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
-| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（190 个测试，另有 2 个默认跳过） | 已写入 CI；2026-12-12 在本机通过（190 passed，2 ignored；其中 3 个文件符号链接用例在无权限的 Windows 上走跳过分支，计入 passed；2 个只在 Windows 上编译，其他平台少 2 个） |
+| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（195 个测试，另有 2 个默认跳过） | 已写入 CI；2026-12-12 在本机通过（195 passed，2 ignored；其中 3 个文件符号链接用例在无权限的 Windows 上走跳过分支，计入 passed；3 个只在 Windows 上编译，其他平台少 3 个） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |
-| 前端行为 | `npm test`（Vitest，26 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳、设置页（采集结果、立即采集、重建确认、采集中轮询）和 `Tools.tsx` 的文件保存（二次确认、Ctrl+S 与保存按钮）与密钥遮蔽（提示、显示密钥、遮蔽下禁止编辑）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
+| 前端行为 | `npm test`（Vitest，27 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳、设置页（采集结果、立即采集、重建确认、采集中轮询）和 `Tools.tsx` 的文件保存（二次确认、Ctrl+S 与保存按钮）与密钥遮蔽（提示、显示密钥、遮蔽下禁止编辑）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
 
 - 说“做完”前报实际跑过的命令和结果；没跑或跑不了要说明原因。
 - 新增或升级依赖后立即运行 `npm audit`，把结果记进验证记录；不能只凭版本号或 peer 范围判断安全（R7 中 Vitest 3 就带来了 2 个 critical 漏洞）。
