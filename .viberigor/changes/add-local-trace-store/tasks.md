@@ -166,7 +166,7 @@
     - 启动时的后台采集在 4.1 的手动验证里确认。
   - Depends on: 3.1
 
-- [ ] 3.3 设置页
+- [x] 3.3 设置页
   - Files: `src/pages/Settings.tsx`、`src/pages/Settings.test.tsx`（新增）、`src/App.tsx`、`src/types.ts`
   - Steps:
     - 先写会失败的测试，只对 `src/utils/tauri.ts` 打桩。

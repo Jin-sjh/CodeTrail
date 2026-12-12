@@ -67,3 +67,29 @@ export interface ConversationMessage {
   is_agentic: boolean | null;
   file_paths: string[];
 }
+
+// ── 本地 Trace 库（N2）：与 src-tauri/src/store/mod.rs 的 IngestReport、IngestStatus 对应 ──
+
+export type IngestTrigger = 'startup' | 'manual' | 'rebuild';
+
+export interface IngestReport {
+  trigger: IngestTrigger;
+  started_at_ms: number;
+  finished_at_ms: number;
+  files_total: number;
+  files_processed: number;
+  files_skipped: number;
+  files_failed: number;
+  files_newly_missing: number;
+  walk_errors: number;
+  turns_written: number;
+  actions_written: number;
+  duplicate_identities: number;
+  masked: number;
+  error: string | null;
+}
+
+export interface IngestStatus {
+  running: boolean;
+  last: IngestReport | null;
+}
