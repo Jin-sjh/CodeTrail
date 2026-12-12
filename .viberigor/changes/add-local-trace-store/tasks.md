@@ -37,7 +37,7 @@
     - `IDENTIFIER` 等于 `src-tauri/tauri.conf.json` 里的 `identifier`。
   - Depends on: 无
 
-- [ ] 1.3 写入一个会话并读回
+- [x] 1.3 写入一个会话并读回
   - Files: `src-tauri/src/store/ingest.rs`（新增）、`src-tauri/src/store/mod.rs`
   - Steps:
     - 先写会失败的测试。

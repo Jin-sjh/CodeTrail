@@ -5,6 +5,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+pub mod ingest;
 pub mod schema;
 
 /// 应用的 identifier，必须与 `tauri.conf.json` 一致（有测试核对）。
