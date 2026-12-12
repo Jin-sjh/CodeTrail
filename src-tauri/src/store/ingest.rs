@@ -1142,6 +1142,60 @@ mod tests {
         assert_eq!(mark_missing(&tx, &HashSet::new(), 0).unwrap(), 2);
     }
 
+    // ── 任务 2.3：单个文件的失败不影响其他文件 ──
+
+    // 规格 trace-store「一个文件读不了」「一个文件整体无法识别」
+    #[test]
+    fn one_bad_file_does_not_affect_the_batch() {
+        let dir = TempDir::new("batch_mixed");
+        let mut files = copy_fixtures(&dir);
+        let unreadable = dir.0.join("projects").join("demo").join("locked.jsonl");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        let unknown = dir.0.join("projects").join("demo").join("unknown.jsonl");
+        std::fs::copy(fixture("degraded/unknown-format.jsonl"), &unknown).unwrap();
+        files.insert(1, SessionFile { path: unreadable.clone(), kind: SessionKind::Main });
+        files.push(SessionFile { path: unknown.clone(), kind: SessionKind::Main });
+        let r = ingest_files(&dir.db(), &files, NOW);
+        assert_eq!(r.error, None);
+        assert_eq!((r.files_total, r.files_processed, r.files_failed), (4, 3, 1));
+        // 正常的两个完整入库
+        for f in [&files[0], &files[2]] {
+            let parsed = parse_session_file(&f.path, &f.kind).unwrap();
+            let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
+            assert_eq!(back, parsed);
+        }
+        // 读不了的记下原因，没有会话
+        let (status, error, _) = file_row(&dir.db(), &unreadable);
+        assert_eq!(status, "failed");
+        assert!(error.unwrap().contains("无法读取"));
+        assert!(session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&unreadable)).is_none());
+        // 无法识别的以仅元信息入库并带原因
+        assert_eq!(file_row(&dir.db(), &unknown).0, "metadata_only");
+        let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&unknown)).unwrap();
+        match back.status {
+            ParseStatus::MetadataOnly { reason } => assert!(!reason.is_empty()),
+            ParseStatus::Full => panic!("应为仅元信息"),
+        }
+    }
+
+    // 能 stat、读不了：Windows 上被别的程序独占打开的文件（D5 说的文件锁）
+    #[cfg(windows)]
+    #[test]
+    fn locked_file_fails_alone_and_is_retried_after_unlock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("batch_locked");
+        let files = copy_fixtures(&dir);
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&files[0].path).unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW);
+        assert_eq!((r.files_processed, r.files_failed), (1, 1));
+        let (status, error, size) = file_row(&dir.db(), &files[0].path);
+        assert_eq!((status.as_str(), size), ("failed", None));
+        assert!(error.unwrap().contains("无法读取文件"));
+        drop(lock);
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!((r.files_processed, r.files_failed, r.files_skipped), (1, 0, 1));
+    }
+
     #[test]
     fn is_copy_rule() {
         assert!(!is_copy(None, "a"));

@@ -105,7 +105,7 @@
     - `trace::claude_code` 原有的发现测试全部通过。
   - Depends on: 2.1
 
-- [ ] 2.3 单个文件的失败不影响其他文件
+- [x] 2.3 单个文件的失败不影响其他文件
   - Files: `src-tauri/src/store/ingest.rs`
   - Steps:
     - 先写会失败的测试（1.4 已实现读失败的处理，这里补批量与降级的组合）。
