@@ -208,7 +208,7 @@
 
 ## 4. 集成检查
 
-- [ ] 4.1 端到端：fixture 目录与真实窗口
+- [x] 4.1 端到端：fixture 目录与真实窗口
   - Files: `src-tauri/src/store/ingest.rs`（测试模块）、`.viberigor/changes/add-local-trace-store/verification.md`
   - Steps:
     - 写一个测试，把 `claude_code` 的全部 fixture 和 2.1 的 fixture 复制成一个会话根目录，依次执行 `ingest_root`、再一次 `ingest_root`、删除一个文件后 `ingest_root`、`rebuild`，每一步检查报告和 `canonical_*` 视图的行数。
