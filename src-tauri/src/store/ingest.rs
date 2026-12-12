@@ -1541,6 +1541,67 @@ mod tests {
         assert!(leftovers(&dir).is_empty());
     }
 
+    // ── 任务 4.1：端到端 ──
+
+    /// 有效份视图的行数，应当等于不同身份的个数加上没有身份的隐式轮次数。
+    fn canonical_counts_are_consistent(db: &Path) -> (i64, i64) {
+        let conn = Connection::open(db).unwrap();
+        let q = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let turns = q("SELECT COUNT(*) FROM canonical_turns");
+        let actions = q("SELECT COUNT(*) FROM canonical_actions");
+        let expected_turns = q("SELECT COUNT(DISTINCT source || char(0) || record_id) FROM turns WHERE record_id IS NOT NULL")
+            + q("SELECT COUNT(*) FROM turns WHERE record_id IS NULL");
+        let expected_actions = q("SELECT COUNT(DISTINCT source || char(0) || call_id) FROM actions");
+        assert_eq!((turns, actions), (expected_turns, expected_actions));
+        (turns, actions)
+    }
+
+    #[test]
+    fn end_to_end_ingest_repeat_delete_and_rebuild() {
+        let dir = TempDir::new("e2e");
+        // 整个 claude_code fixture 目录当作会话根目录：main/、degraded/、store/ 是三个项目目录
+        let root = dir.0.join("projects");
+        let source = fixture("");
+        for entry in walkdir::WalkDir::new(&source).into_iter().map(Result::unwrap) {
+            let target = root.join(entry.path().strip_prefix(&source).unwrap());
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&target).unwrap();
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+
+        // 第一次：1 个主会话 + 3 个子 agent + 2 个降级 + 5 个跨文件场景
+        let r1 = ingest_root(&dir.db(), &root, NOW);
+        assert_eq!(r1.error, None);
+        assert_eq!((r1.files_total, r1.files_processed, r1.files_failed, r1.walk_errors), (11, 11, 0, 0));
+        assert!(r1.duplicate_identities > 0);
+        let c1 = canonical_counts_are_consistent(&dir.db());
+
+        // 第二次：全部跳过，有效份不变
+        let r2 = ingest_root(&dir.db(), &root, NOW + 1);
+        assert_eq!((r2.files_processed, r2.files_skipped, r2.duplicate_identities), (0, 11, r1.duplicate_identities));
+        assert_eq!(canonical_counts_are_consistent(&dir.db()), c1);
+
+        // 删除原会话：内容保留、标记不存在，有效份不变
+        let orig = root.join("store").join("sess-orig.jsonl");
+        std::fs::remove_file(&orig).unwrap();
+        let r3 = ingest_root(&dir.db(), &root, NOW + 2);
+        assert_eq!((r3.files_total, r3.files_newly_missing), (10, 1));
+        assert_eq!(canonical_counts_are_consistent(&dir.db()), c1);
+        assert_eq!(turn_owner(&dir.db(), "u-o3"), "sess-orig");
+
+        // 重建：原会话的历史只剩复制来的几份，有效的那份换到别的会话下
+        let r4 = rebuild(&dir.db(), &root, NOW + 3).unwrap();
+        assert_eq!((r4.files_total, r4.files_processed), (10, 10));
+        assert!(session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&orig)).is_none());
+        canonical_counts_are_consistent(&dir.db());
+        assert_eq!(turn_owner(&dir.db(), "u-o3"), "sess-pure");
+        assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-fork-e", "不是复制来的那份优先");
+        assert_eq!(turn_owner(&dir.db(), "u-o2"), "sess-fork-c");
+        assert!(leftovers(&dir).is_empty());
+    }
+
     // ── 任务 3.4：真实数据冒烟运行 ──
 
     /// 冒烟运行（design.md D11，proposal 验收第 12 条）：把本机的 Claude Code 会话目录采集进临时库，连续两次。
