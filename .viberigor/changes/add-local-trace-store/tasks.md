@@ -217,3 +217,15 @@
     - `cargo test … store` 通过；
     - 用户的手动验证结果记进 `verification.md`（谁、何时、看到了什么）。
   - Depends on: 3.5
+
+## 5. 阶段 5 审查追加
+
+- [x] 5.1 处理独立审查意见：不完整采集不换库、换库中断恢复、中途出错仍重算、重算只写变化行、设置页出错可重试
+  - Files: `src-tauri/src/store/ingest.rs`、`src/pages/Settings.tsx`、`src/pages/Settings.test.tsx`、`specs/trace-store/spec.md`、`design.md`、`.viberigor/artifacts/project/architecture/trace-schema.md`
+  - Steps:
+    - 规格「删除并重建库」补写“有文件读不了或遍历出错不算完整采集”和“换库中断后先恢复”；「重建失败」场景加上文件读不了；新增场景「换库被中断」。D6、D12 同步。
+    - 先写失败的测试，再改 `rebuild`、新增 `restore_interrupted_swap` 与 `roll_back`、把采集循环移到 `ingest_each` 并在出错时仍重算、`recompute_canonical` 改为只写值不同的行、设置页出错时放开按钮。
+  - Verify:
+    - `rebuild_with_an_unreadable_file_keeps_the_old_database`、`database_error_midway_still_leaves_one_valid_copy`、`interrupted_swap_is_restored_before_ingest`、`interrupted_swap_is_restored_before_rebuild`、`recompute_without_changes_writes_no_rows`、Vitest `查询状态失败时显示错误，按钮仍可用` 修复前失败、修复后通过；
+    - `cargo test …` 全量、`npm test`、clippy 不新增警告；冒烟复跑没有变化的文件新增 0。
+  - Depends on: 4.1
