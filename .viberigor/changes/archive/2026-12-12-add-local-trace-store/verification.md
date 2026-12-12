@@ -152,10 +152,14 @@
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/trace-store/spec.md`（10 条需求、31 个场景），与规格变更一致 |
 | 推送 | 已完成（2026-12-12，你同意） | 分支 `feat/local-trace-store`，推到提交 `ad32cc7` |
-| PR | 待你开 | 描述见 `pr-description.md`；创建入口 https://github.com/Jin-sjh/CodeTrail/pull/new/feat/local-trace-store |
-| CI | | |
-| 合并 | | |
+| PR | 已开（你开） | https://github.com/Jin-sjh/CodeTrail/pull/6 ，描述用 `pr-description.md` |
+| CI | 通过 | PR #6（提交 `ad32cc7`，运行 https://github.com/Jin-sjh/CodeTrail/actions/runs/48988333042 ）与合并后 main 上的运行（提交 `2ee621f`，https://github.com/Jin-sjh/CodeTrail/actions/runs/48988348906 ）的 Windows、macOS、Ubuntu 全部 success。PR 是在 Windows、macOS 还没跑完时合并的，结果事后补查。公开接口只能看到各步骤成败，看不到测试输出 |
+| 合并 | 已完成（你合并） | 2026-12-12 14:56 UTC 合并进 `main`，合并提交 `2ee621f` |
 | 发布 | 不适用 | 本项目没有发布流程 |
 | 发布后验证 | 不适用 | 同上 |
 
 本任务记下的范围外问题：I-006（多实例下采集互斥不跨进程）、I-007（启动采集意外中止时设置页看不到失败），用户 2026-12-12 决定留到后续，状态“待提交”。
+
+| 步骤 | 状态 | 链接或说明 |
+|---|---|---|
+| 范围外问题 | 全部暂缓（2026-12-12，你决定） | I-002、I-003、I-005、I-006、I-007 保持“待提交”，留到下一个任务的阶段 6 再问；其中 I-006、I-007 本任务新记 |

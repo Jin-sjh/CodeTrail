@@ -5,20 +5,20 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：执行段 9（v2 N2：add-local-trace-store）
-- 分支：main（PR #1 至 #5 全部已合并；阶段 6、7 的记录提交经用户同意于 2026-12-11 直接推送到 main，远端 main 在 f7d653b）
-- 当前阶段与步骤：v2 N2 阶段 6：正式规格已同步，变更说明与 PR 描述已写好，等用户同意推送
-- 当前需求及其目录：`.viberigor/changes/add-local-trace-store/`（需求来源 v2 的 N2）
+- 活跃执行段：无（执行段 9 已关闭；下一个任务回到阶段 1）
+- 分支：main（PR #1 至 #6 全部已合并；PR #6 合并提交 2ee621f；本地 main 之后的阶段 6、7 记录提交待用户同意推送）
+- 当前阶段与步骤：v2 N2 已完成并归档
+- 当前需求及其目录：无；N2 已归档到 `.viberigor/changes/archive/2026-12-12-add-local-trace-store/`
 - 本任务起点提交与最近一次提交：起点 f7d653b，阶段 4 起点 9d4d1db；最近一次见 `git log`
-- 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005 暂缓
+- 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户同意后推送到 `feat/local-trace-store`，由用户开 PR；之后问范围外问题 I-002、I-003、I-005、I-006、I-007 的去向；再进入阶段 7
+- 下一动作：用户决定是否推送本地的阶段 6、7 记录提交；下一个需求（v2 的后续项）从阶段 1 开始
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
 - 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上可启动（I-004 已于 2026-12-11 修复）；本会话没有操作原生窗口的工具，窗口内操作需用户手动验证
-- 最后更新时间：2026-12-11
+- 最后更新时间：2026-12-12
 
 ## 执行段 2
 
@@ -191,7 +191,7 @@
 
 - 类型：任务（v2 N2 本地 Trace 库：add-local-trace-store），等级 L3
 - 开始时间：2026-12-11；起点提交 f7d653b
-- 结束时间：待定
+- 结束时间：2026-12-12（PR #6 合并于 2ee621f）
 
 ### 步骤表
 
@@ -201,6 +201,9 @@
 | S9-2 | 2 方案 | design.md、trace-store 规格变更、工程评审；用户确认 | vr-spec-propose、vr-source-driven-development、独立评审子 agent | 已完成 | 只读结构核查四轮（只输出数量与大小）：文件 118+350、原始 934 MB、要入库文本约 123 MB、复制来的用户记录 7290 条且原会话都有文件、4 个纯复制文件、会话标识被改写的复制 107 轮/632 调用、复制占对话内容 27%、复制轮次夹本文件动作 0；核实 Tauri 2.11.2 `app_local_data_dir`；工程评审 1 CRITICAL、9 WARNING、6 SUGGESTION，全部核实后处理（D6 改为全部保存、每个身份一份有效，新增 D12 原子重建）；design.md D1–D12、CP1–CP3；规格变更 10 个要求 29 个场景；proposal 验收 2、5、7–10、12 随之修订 | 用户 2026-12-11 确认（含验收 5 的改动） |
 | S9-3 | 3 规格与任务 | 写 tasks.md，按门禁逐个检查任务；用户确认 | vr-spec-propose、任务拆解 | 已完成 | tasks.md：4 组 15 个任务，CP1 = 1.x（4 个），CP2 = 2.x（5 个），CP3 = 3.x（5 个）加 4.1；门禁：每个任务都有 Files、Steps、Verify，依赖只指向前面的任务，design.md 无未决问题；规格的 29 个场景都在任务的 Verify 里点名，proposal 的 13 条验收都有对应任务 | 用户 2026-12-12 确认 |
 | S9-4 | 4 开发 | 15 个任务，3 个检查点 | 主执行者 | 已完成 | 阶段 4 任务起点提交 9d4d1db；CP1（1.1–1.4）03be5b6、2bc1192、62e98f8、61d424c，用户 2026-12-12 确认；CP2（2.1–2.5）a0af488、abd3931、709b903、8a33be5、本次 2.5：有效份重算、发现与来源已不存在、失败隔离、入库遮蔽、原子重建。2.1 前只数数量的核查发现 D6 开始时间平局（29/107 轮次、323/632 调用），用户确认加文件创建时间判定（0c40325）。2.1 只跑了 `store::`，漏掉了 `trace` 发现测试被新 fixture 打破，2.2 修复，此后每个任务跑全量。CP2 用户 2026-12-12 确认。CP3（3.1–3.5、4.1）5ba7d9a、f5c7b54、c49ad34、23479b9、ff9da59、de636be：并发守卫、启动采集与三个命令、设置页、冒烟运行（477 个文件，第二次没有变化的 475 个新增 0，库 154 MiB）、文档与规则（规则 5 处经用户审核）、端到端测试。`cargo test` 190 通过 2 忽略，前端 26 通过；规则里写的 189 个测试比现在少 1（4.1 新增），阶段 5 一并更新 | 用户 2026-12-12 手动验证通过（第一次因 devUrl 串到同端口的其他项目，75cccba 修复后重做），CP3 确认 |
+| S9-5 | 5 回归与审查 | 规格一致性、六类验证、独立审查与修复、验收证据；用户确认 | vr-spec-verify、独立审查子 agent、vr-receiving-code-review | 已完成 | 规格一致性无 CRITICAL/WARNING；审查 1 重要 4 次要，修 4 条半（567a3cf），2 条留作 I-006、I-007；cargo test 195、npm test 27；验收 13 条有证据（87bef97） | — |
+| S9-6 | 6 交付 | 同步正式规格、变更说明、PR 描述；推送；PR；CI；范围外问题 | vr-spec-sync | 已完成 | `.viberigor/specs/trace-store/spec.md`；推送 feat/local-trace-store（ad32cc7，用户同意）；用户开并合并 PR #6（2ee621f）；CI 三平台 success（合并时 Windows、macOS 未跑完，事后补查）；范围外问题全部暂缓 | — |
+| S9-7 | 7 沉淀与归档 | knowledge.md；项目级经验经用户审核写进规则；归档 | vr-spec-archive | 已完成 | `project.md` 新增 3 条（全量测试、优先级测试、整体替换），用户 2026-12-12 审核；归档到 `.viberigor/changes/archive/2026-12-12-add-local-trace-store/` | — |
 
 ## 安装结果
 
