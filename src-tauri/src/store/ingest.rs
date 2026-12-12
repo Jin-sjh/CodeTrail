@@ -44,12 +44,12 @@ fn ingest_files_into(
         // 先 stat 后读：两者之间文件又被追加时，下次的大小会不同，自然再采一次（D5）。
         let stat = std::fs::metadata(&file.path).and_then(|m| {
             if m.is_file() {
-                Ok((m.len() as i64, mtime_ms(&m)))
+                Ok((m.len() as i64, mtime_ms(&m), created_ms(&m)))
             } else {
                 Err(std::io::Error::other("不是普通文件"))
             }
         });
-        let (size, mtime) = match stat {
+        let (size, mtime, created) = match stat {
             Ok(v) => v,
             Err(e) => {
                 record_failure(&conn, &path, &format!("无法读取文件信息: {}", e))?;
@@ -85,13 +85,14 @@ fn ingest_files_into(
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO source_files (source, path, size, mtime_ms, parser_name, parser_version, mask_version,
-                status, error, missing, last_ingested_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 0, ?9)
+                status, error, missing, last_ingested_at_ms, created_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 0, ?9, ?10)
              ON CONFLICT(path) DO UPDATE SET
                 source = excluded.source, size = excluded.size, mtime_ms = excluded.mtime_ms,
                 parser_name = excluded.parser_name, parser_version = excluded.parser_version,
                 mask_version = excluded.mask_version, status = excluded.status, error = NULL,
-                missing = 0, last_ingested_at_ms = excluded.last_ingested_at_ms",
+                missing = 0, last_ingested_at_ms = excluded.last_ingested_at_ms,
+                created_ms = excluded.created_ms",
             params![
                 enum_str(&session.source),
                 path,
@@ -101,7 +102,8 @@ fn ingest_files_into(
                 PARSER_VERSION,
                 MASK_VERSION,
                 status,
-                now_ms
+                now_ms,
+                created
             ],
         )?;
         let file_id: i64 = tx.query_row("SELECT id FROM source_files WHERE path = ?1", [&path], |r| r.get(0))?;
@@ -112,7 +114,49 @@ fn ingest_files_into(
         report.turns_written += counts.turns;
         report.actions_written += counts.actions;
     }
+    let tx = conn.transaction()?;
+    report.duplicate_identities = recompute_canonical(&tx)?;
+    tx.commit()?;
     Ok(())
+}
+
+/// 对全库重算每个身份的有效那份（D6），返回有不止一份的身份数。
+pub(crate) fn recompute_canonical(tx: &Transaction) -> Result<u32, StoreError> {
+    // 组内排序（D6）：不是复制来的优先；会话开始早的优先；开始时间相同时文件创建早的优先；
+    // 来源路径小的优先；最后按主键只为让结果确定。取不到的时间排在后面。
+    const ORDER: &str = "x.is_copy,
+        s.started_at_ms IS NULL, s.started_at_ms,
+        f.created_ms IS NULL, f.created_ms,
+        s.source_path, x.id";
+    for (table, key) in [("turns", "record_id"), ("actions", "call_id")] {
+        tx.execute(&format!("UPDATE {t} SET is_canonical = CASE WHEN {k} IS NULL THEN 1 ELSE 0 END", t = table, k = key), [])?;
+        tx.execute(
+            &format!(
+                "UPDATE {t} SET is_canonical = 1 WHERE id IN (
+                    SELECT id FROM (
+                        SELECT x.id, ROW_NUMBER() OVER (PARTITION BY x.source, x.{k} ORDER BY {o}) AS rn
+                        FROM {t} x
+                        JOIN sessions s ON s.id = x.session_id
+                        JOIN source_files f ON f.id = s.file_id
+                        WHERE x.{k} IS NOT NULL
+                    ) WHERE rn = 1
+                )",
+                t = table,
+                k = key,
+                o = ORDER
+            ),
+            [],
+        )?;
+    }
+    let dup: i64 = tx.query_row(
+        "SELECT
+            (SELECT COUNT(*) FROM (SELECT 1 FROM turns WHERE record_id IS NOT NULL
+                GROUP BY source, record_id HAVING COUNT(*) > 1))
+          + (SELECT COUNT(*) FROM (SELECT 1 FROM actions GROUP BY source, call_id HAVING COUNT(*) > 1))",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(dup as u32)
 }
 
 fn mtime_ms(m: &std::fs::Metadata) -> i64 {
@@ -121,6 +165,14 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 文件的创建时间；平台或文件系统不提供时为空（D6 的平局判定排在后面）。
+fn created_ms(m: &std::fs::Metadata) -> Option<i64> {
+    m.created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
 }
 
 fn fingerprint(conn: &Connection, path: &str) -> Result<Option<Fingerprint>, StoreError> {
@@ -755,6 +807,216 @@ mod tests {
         let r = ingest_files(&blocker.join("trace.db"), &files, NOW);
         assert!(r.error.is_some());
         assert_eq!((r.files_processed, r.files_failed), (0, 0));
+    }
+
+    // ── 任务 2.1：跨文件有效份的重算 ──
+    //
+    // fixture（store/ 下，全部虚构）：
+    //   sess-orig   原会话 A，轮次 o1、o2、o3
+    //   sess-resume 续接 B，复制 A 的 o1、o2（带 A 的会话标识），再有自己的 b1
+    //   sess-fork-c 分叉 C，复制 A 的 o2 并改写会话标识，开始得比 A 晚
+    //   sess-fork-e 分叉 E，复制 A 的 o1 并改写会话标识，与 A 同时开始，路径排在 A 前面
+    //   sess-pure   纯复制 D，内容全部来自 A
+
+    /// 按给定顺序把 store fixture 新建进临时目录（逐个新建，创建时间依次变晚）。
+    fn stage(dir: &TempDir, names: &[&str]) -> Vec<SessionFile> {
+        let root = dir.0.join("projects").join("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        names
+            .iter()
+            .map(|n| {
+                let dst = root.join(format!("{}.jsonl", n));
+                let bytes = std::fs::read(fixture(&format!("store/{}.jsonl", n))).unwrap();
+                std::fs::write(&dst, bytes).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                SessionFile { path: dst, kind: SessionKind::Main }
+            })
+            .collect()
+    }
+
+    /// 有效的那份所在的会话（文件名），按身份查；每个身份必须恰好一份有效。
+    fn turn_owner(db: &Path, record_id: &str) -> String {
+        owners(db, "canonical_turns", "record_id", record_id)
+    }
+
+    fn action_owner(db: &Path, call_id: &str) -> String {
+        owners(db, "canonical_actions", "call_id", call_id)
+    }
+
+    fn owners(db: &Path, view: &str, col: &str, id: &str) -> String {
+        let conn = Connection::open(db).unwrap();
+        let v: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT s.source_session_id FROM {} x JOIN sessions s ON s.id = x.session_id WHERE x.{} = ?1",
+                view, col
+            ))
+            .unwrap()
+            .query_map([id], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(v.len(), 1, "{} 应恰好一份有效: {:?}", id, v);
+        v.into_iter().next().unwrap()
+    }
+
+    fn canonical_set(db: &Path) -> Vec<(String, String, i64)> {
+        let conn = Connection::open(db).unwrap();
+        let mut out: Vec<(String, String, i64)> = conn
+            .prepare(
+                "SELECT s.source_session_id, COALESCE(t.record_id, ''), t.idx FROM canonical_turns t
+                 JOIN sessions s ON s.id = t.session_id
+                 UNION ALL
+                 SELECT s.source_session_id, a.call_id, a.idx FROM canonical_actions a
+                 JOIN sessions s ON s.id = a.session_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        out.sort();
+        out
+    }
+
+    // 规格 trace-store「续接会话复制了原会话的历史」
+    #[test]
+    fn resumed_session_copies_are_valid_under_the_original_in_either_order() {
+        let d1 = TempDir::new("canon_order1");
+        let f1 = stage(&d1, &["sess-orig", "sess-resume"]);
+        let r = ingest_files(&d1.db(), &f1, NOW);
+        assert_eq!(r.duplicate_identities, 4, "o1、o2 两轮和两个调用");
+        let d2 = TempDir::new("canon_order2");
+        let mut f2 = stage(&d2, &["sess-orig", "sess-resume"]);
+        f2.reverse();
+        ingest_files(&d2.db(), &f2, NOW);
+        assert_eq!(canonical_set(&d1.db()), canonical_set(&d2.db()));
+        for id in ["u-o1", "u-o2"] {
+            assert_eq!(turn_owner(&d1.db(), id), "sess-orig");
+        }
+        for id in ["call-o1", "call-o2"] {
+            assert_eq!(action_owner(&d1.db(), id), "sess-orig");
+        }
+        assert_eq!(turn_owner(&d1.db(), "u-b1"), "sess-resume");
+    }
+
+    // 规格 trace-store「原会话后来才出现」
+    #[test]
+    fn original_arriving_later_takes_over() {
+        let dir = TempDir::new("canon_later");
+        // B 先创建：只有“不是复制来的优先”能让 A 胜出（两者同时开始，B 创建得早）
+        let files = stage(&dir, &["sess-resume", "sess-orig"]);
+        ingest_files(&dir.db(), &files[..1], NOW);
+        assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-resume");
+        let conn = Connection::open(dir.db()).unwrap();
+        let copy: i64 =
+            conn.query_row("SELECT is_copy FROM canonical_turns WHERE record_id = 'u-o1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(copy, 1);
+        ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-orig");
+        assert_eq!(action_owner(&dir.db(), "call-o2"), "sess-orig");
+    }
+
+    // 规格 trace-store「分叉改写了会话标识」
+    #[test]
+    fn rewritten_fork_that_starts_later_is_not_valid() {
+        let dir = TempDir::new("canon_fork_c");
+        let files = stage(&dir, &["sess-fork-c", "sess-orig"]);
+        ingest_files(&dir.db(), &files, NOW);
+        assert_eq!(turn_owner(&dir.db(), "u-o2"), "sess-orig");
+        assert_eq!(action_owner(&dir.db(), "call-o2"), "sess-orig");
+        assert_eq!(turn_owner(&dir.db(), "u-c1"), "sess-fork-c");
+    }
+
+    // 规格 trace-store「分叉与原会话同时开始」
+    #[test]
+    fn fork_with_the_same_start_loses_on_creation_time() {
+        let dir = TempDir::new("canon_fork_e");
+        let files = stage(&dir, &["sess-orig", "sess-fork-e"]); // E 后创建
+        assert!(files[1].path < files[0].path, "E 的路径排在 A 前面，路径规则会选错");
+        ingest_files(&dir.db(), &files, NOW);
+        let conn = Connection::open(dir.db()).unwrap();
+        let starts: Vec<i64> = conn
+            .prepare("SELECT started_at_ms FROM sessions ORDER BY source_session_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(starts[0], starts[1], "两个会话同时开始");
+        let created: i64 = conn.query_row("SELECT COUNT(created_ms) FROM source_files", [], |r| r.get(0)).unwrap();
+        assert_eq!(created, 2, "本机能取到创建时间");
+        assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-orig");
+        assert_eq!(action_owner(&dir.db(), "call-o1"), "sess-orig");
+    }
+
+    // 规格 trace-store「有效的那份消失」
+    #[test]
+    fn when_the_valid_copy_disappears_another_takes_over() {
+        let dir = TempDir::new("canon_vanish");
+        let files = stage(&dir, &["sess-orig", "sess-resume"]);
+        ingest_files(&dir.db(), &files, NOW);
+        assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-orig");
+        // 改写 A：去掉 o1 那一轮的 4 条记录
+        let a = std::fs::read_to_string(&files[0].path).unwrap();
+        let rest: String = a.split_inclusive('\n').skip(4).collect();
+        std::fs::write(&files[0].path, rest).unwrap();
+        ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-resume");
+        assert_eq!(action_owner(&dir.db(), "call-o1"), "sess-resume");
+        assert_eq!(turn_owner(&dir.db(), "u-o2"), "sess-orig");
+    }
+
+    // 规格 trace-store「文件只含复制来的内容」
+    #[test]
+    fn pure_copy_file_has_nothing_valid() {
+        let dir = TempDir::new("canon_pure");
+        let files = stage(&dir, &["sess-pure", "sess-orig"]);
+        ingest_files(&dir.db(), &files, NOW);
+        let conn = Connection::open(dir.db()).unwrap();
+        for view in ["canonical_turns", "canonical_actions"] {
+            let n: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM {} x JOIN sessions s ON s.id = x.session_id
+                         WHERE s.source_session_id = 'sess-pure'",
+                        view
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{}", view);
+        }
+        for id in ["u-o1", "u-o2", "u-o3"] {
+            assert_eq!(turn_owner(&dir.db(), id), "sess-orig");
+        }
+    }
+
+    // 规格 trace-store「没有记录标识的轮次」
+    #[test]
+    fn turns_without_record_id_are_always_valid() {
+        let dir = TempDir::new("canon_implicit");
+        let root = dir.0.join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let files: Vec<SessionFile> = ["one", "two"]
+            .iter()
+            .map(|n| {
+                let p = root.join(format!("{}.jsonl", n));
+                std::fs::copy(fixture("main/demo-session-0001.jsonl"), &p).unwrap();
+                SessionFile { path: p, kind: SessionKind::Main }
+            })
+            .collect();
+        ingest_files(&dir.db(), &files, NOW);
+        let conn = Connection::open(dir.db()).unwrap();
+        let (total, valid): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), SUM(is_canonical) FROM turns WHERE record_id IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(total >= 2, "两份文件里都有隐式轮次");
+        assert_eq!(valid, total);
     }
 
     #[test]

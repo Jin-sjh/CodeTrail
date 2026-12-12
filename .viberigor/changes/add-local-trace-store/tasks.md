@@ -67,7 +67,7 @@
 
 ## 2. 有效份、清理、失败、遮蔽与重建（CP2）
 
-- [ ] 2.1 跨文件有效份的重算
+- [x] 2.1 跨文件有效份的重算
   - Files: `src-tauri/src/store/ingest.rs`、`src-tauri/src/store/schema.rs`、`src-tauri/tests/fixtures/claude_code/store/`（新增虚构 fixture）
   - Steps:
     - 写 fixture：

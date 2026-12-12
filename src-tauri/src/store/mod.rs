@@ -33,6 +33,8 @@ pub struct IngestReport {
     pub files_failed: u32,
     pub turns_written: u32,
     pub actions_written: u32,
+    /// 采集后库里有不止一份的身份数（轮次按记录标识、动作按调用标识，D6）。
+    pub duplicate_identities: u32,
     /// 整次采集失败时的原因（打不开库、库的版本更新、会话根目录读不了）。
     pub error: Option<String>,
 }

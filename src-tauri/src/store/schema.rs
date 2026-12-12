@@ -26,7 +26,8 @@ CREATE TABLE source_files (
     status TEXT NOT NULL,
     error TEXT,
     missing INTEGER NOT NULL DEFAULT 0,
-    last_ingested_at_ms INTEGER
+    last_ingested_at_ms INTEGER,
+    created_ms INTEGER
 );
 
 CREATE TABLE sessions (
