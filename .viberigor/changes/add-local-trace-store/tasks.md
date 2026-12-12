@@ -11,7 +11,7 @@
 
 ## 1. 库与基础采集（CP1）
 
-- [ ] 1.1 记录回归起点，拆出可复用的遮蔽函数
+- [x] 1.1 记录回归起点，拆出可复用的遮蔽函数
   - Files: `src-tauri/src/security.rs`、`.viberigor/changes/add-local-trace-store/verification.md`（按模板新建）
   - Steps:
     - 改动前运行 `cargo clippy …` 和 `cargo test …`，把警告数和测试数记进 `verification.md` 作为基线。

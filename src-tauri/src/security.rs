@@ -139,7 +139,7 @@ fn key_segments(key: &str) -> Vec<String> {
 
 /// 键名是否敏感：只看最后一个片段，所以 `tokenCount`、`max_tokens`、`keybindings` 不会误伤。
 /// 单独的 `key`（如快捷键配置里的 `"key": "ctrl+s"`）不算，`api_key`、`secretKey` 算。
-fn is_sensitive_key(key: &str) -> bool {
+pub(crate) fn is_sensitive_key(key: &str) -> bool {
     let segs = key_segments(key);
     match segs.last().map(|s| s.as_str()) {
         Some("key") => segs.len() >= 2,
@@ -404,9 +404,10 @@ fn split_eol(raw: &str) -> (&str, &str) {
     }
 }
 
-/// 遮蔽内容里疑似密钥的值，返回遮蔽后的内容与遮蔽处数。没有密钥时原样返回、处数为 0。
-pub fn mask_secrets(content: &str, path: &Path) -> (String, usize) {
-    let config = is_config_file(path);
+/// 遮蔽文本里疑似密钥的值，返回遮蔽后的内容与遮蔽处数。
+/// `key_rules` 为真时启用按键名遮蔽和 YAML 块标量规则（配置文件的规则）；其余规则总是启用。
+pub fn mask_text(content: &str, key_rules: bool) -> (String, usize) {
+    let config = key_rules;
     let mut out = String::with_capacity(content.len());
     let mut count = 0;
     let mut in_pem = false;
@@ -468,6 +469,12 @@ pub fn mask_secrets(content: &str, path: &Path) -> (String, usize) {
         count += c0 + c1 + c2;
     }
     (out, count)
+}
+
+/// 遮蔽内容里疑似密钥的值，返回遮蔽后的内容与遮蔽处数。没有密钥时原样返回、处数为 0。
+/// 配置文件（见 `is_config_file`）额外启用按键名遮蔽。
+pub fn mask_secrets(content: &str, path: &Path) -> (String, usize) {
+    mask_text(content, is_config_file(path))
 }
 
 /// 本次运行中已登记的动态允许根目录（扫描到的项目目录；R5b 的自定义 agent 根目录也走这里）。
@@ -1049,6 +1056,28 @@ mod review_tests {
         let (out, n) = mask(src, "key.asc");
         assert_eq!(n, 1);
         assert!(!out.contains("lQOYBF") && out.contains("-----END PGP PRIVATE KEY BLOCK-----"));
+    }
+
+    // N2 任务 1.1：mask_text 与按路径判断的 mask_secrets 等价
+    #[test]
+    fn mask_text_matches_mask_secrets_with_and_without_key_rules() {
+        let token = format!("ghp_{}", "abcdefghijklmnopqrstuvwxyz0123");
+        let samples = [
+            format!("{{\"token\": \"{}\", \"name\": \"demo\"}}\n", token),
+            "API_TOKEN=abc123\nPLAIN=1\r\n".to_string(),
+            "DATABASE_URL=postgres://u:hunter2@h:5432/db\n".to_string(),
+            "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n".to_string(),
+            "db:\n  password: |\n    s3cr3t-line\n  host: h\n".to_string(),
+            format!("let auth = \"Bearer {}\";\nlet password = load();\n", token),
+            "nothing to see here".to_string(),
+        ];
+        for s in &samples {
+            assert_eq!(mask_text(s, true), mask_secrets(s, Path::new("x.env")), "{}", s);
+            assert_eq!(mask_text(s, false), mask_secrets(s, Path::new("x.rs")), "{}", s);
+        }
+        // 两种模式确实不同：按键名遮蔽只在 key_rules 为真时生效
+        assert_eq!(mask_text("API_TOKEN=abc123\n", false).1, 0);
+        assert_eq!(mask_text("API_TOKEN=abc123\n", true).1, 1);
     }
 
     #[test]
