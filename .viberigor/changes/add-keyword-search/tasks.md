@@ -52,7 +52,7 @@
     - 全量 `cargo test …` 通过。
   - Depends on: 1.2
 
-- [ ] 1.4 第 1 版原地迁移
+- [x] 1.4 第 1 版原地迁移
   - Files: `src-tauri/src/store/schema.rs`
   - Steps:
     - 先写会失败的测试：用 N2 的写入代码采集虚构会话，再用 `DOWNGRADE_V2_TO_V1` 降成第 1 版，作为迁移的输入。

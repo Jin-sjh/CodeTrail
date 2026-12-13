@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 pub mod ingest;
 pub mod mask;
 pub mod schema;
-// 1.4 在迁移里调用 refresh 之后移除豁免
-#[allow(dead_code)]
 pub(crate) mod search_index;
 
 /// 应用的 identifier，必须与 `tauri.conf.json` 一致（有测试核对）。
