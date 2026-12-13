@@ -35,7 +35,7 @@
     - 全量 `cargo test …` 通过。
   - Depends on: 1.1
 
-- [ ] 1.3 检索文本与索引同步
+- [x] 1.3 检索文本与索引同步
   - Files: `src-tauri/src/store/search_index.rs`（新增）、`src-tauri/src/store/mod.rs`
   - Steps:
     - 先写会失败的测试：用 `write_session`（N2 的写入函数）直接往第 2 版库里写虚构的会话，再调用 `refresh`。
