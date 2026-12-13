@@ -67,7 +67,7 @@
 
 ## 2. 采集时同步（CP2）
 
-- [ ] 2.1 采集与重建接入同步
+- [x] 2.1 采集与重建接入同步
   - Files: `src-tauri/src/store/ingest.rs`、`src-tauri/src/store/search_index.rs`
   - Steps:
     - 先写会失败的测试（采集虚构会话后核对单元与有效份）。

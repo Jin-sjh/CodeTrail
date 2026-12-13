@@ -87,6 +87,29 @@ fn refresh_with(tx: &Transaction, min_stale: usize) -> Result<RefreshCounts, Sto
 }
 
 #[cfg(test)]
+/// 单元与有效份一一对应，每个单元恰有一条索引行，索引完整。
+pub(crate) fn assert_index_consistent(conn: &rusqlite::Connection) {
+    let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let canonical = one(
+        "SELECT (SELECT COUNT(*) FROM turns WHERE is_canonical = 1) + (SELECT COUNT(*) FROM actions WHERE is_canonical = 1)",
+    );
+    let units = one("SELECT COUNT(*) FROM search_units");
+    assert_eq!(units, canonical, "单元数应等于有效轮次数加有效动作数");
+    let covered = one(
+        "SELECT COUNT(*) FROM search_units u
+          WHERE (u.kind = 'turn' AND EXISTS (SELECT 1 FROM turns t WHERE t.id = u.turn_id AND t.is_canonical = 1))
+             OR (u.kind = 'action' AND EXISTS (SELECT 1 FROM actions a WHERE a.id = u.action_id AND a.is_canonical = 1))",
+    );
+    assert_eq!(covered, units, "每个单元的目标都应是有效份");
+    assert_eq!(one("SELECT COUNT(*) FROM search_fts_docsize"), units, "索引行数应等于单元数");
+    let orphans = one(
+        "SELECT COUNT(*) FROM search_fts_docsize d WHERE NOT EXISTS (SELECT 1 FROM search_units u WHERE u.id = d.id)",
+    );
+    assert_eq!(orphans, 0, "不应有没有单元的索引行");
+    conn.execute("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')", []).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use rusqlite::{params, Connection};
 
@@ -180,24 +203,6 @@ mod tests {
             .unwrap()
     }
 
-    /// 单元与有效份一一对应，每个单元恰有一条索引行，索引完整。
-    fn assert_consistent(conn: &Connection) {
-        let canonical = one(conn, "SELECT (SELECT COUNT(*) FROM turns WHERE is_canonical = 1) + (SELECT COUNT(*) FROM actions WHERE is_canonical = 1)");
-        let units = one(conn, "SELECT COUNT(*) FROM search_units");
-        assert_eq!(units, canonical, "单元数应等于有效轮次数加有效动作数");
-        let covered = one(
-            conn,
-            "SELECT COUNT(*) FROM search_units u
-              WHERE (u.kind = 'turn' AND EXISTS (SELECT 1 FROM turns t WHERE t.id = u.turn_id AND t.is_canonical = 1))
-                 OR (u.kind = 'action' AND EXISTS (SELECT 1 FROM actions a WHERE a.id = u.action_id AND a.is_canonical = 1))",
-        );
-        assert_eq!(covered, units, "每个单元的目标都应是有效份");
-        assert_eq!(one(conn, "SELECT COUNT(*) FROM search_fts_docsize"), units, "索引行数应等于单元数");
-        let orphans = one(conn, "SELECT COUNT(*) FROM search_fts_docsize d WHERE NOT EXISTS (SELECT 1 FROM search_units u WHERE u.id = d.id)");
-        assert_eq!(orphans, 0, "不应有没有单元的索引行");
-        conn.execute("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')", []).unwrap();
-    }
-
     // D2：轮次的检索文本是用户文本加助手文本
     #[test]
     fn turn_body_is_user_and_assistant_text() {
@@ -244,7 +249,7 @@ mod tests {
         assert_eq!(counts, RefreshCounts { removed: 0, created: 2, rebuilt: false });
         assert_eq!(one(&conn, &format!("SELECT COUNT(*) FROM search_units WHERE turn_id = {}", copy)), 0);
         assert_eq!(matches(&conn, "同一轮"), 1);
-        assert_consistent(&conn);
+        assert_index_consistent(&conn);
     }
 
     // D3：过期单元少时逐个删除；目标被删掉、目标变成非有效份都算过期
@@ -258,7 +263,7 @@ mod tests {
             small_session(&conn, &format!("other{}.jsonl", i));
         }
         run(&mut conn, REBUILD_MIN_STALE);
-        assert_consistent(&conn);
+        assert_index_consistent(&conn);
         let before = one(&conn, "SELECT COUNT(*) FROM search_units");
 
         conn.execute("DELETE FROM sessions WHERE id = ?1", [gone]).unwrap();
@@ -273,7 +278,7 @@ mod tests {
         assert_eq!(matches(&conn, "gone.jsonl 第 0 轮"), 0);
         assert_eq!(matches(&conn, "kept.jsonl 第 0 轮"), 0);
         assert_eq!(matches(&conn, "kept.jsonl 第 1 轮"), 1);
-        assert_consistent(&conn);
+        assert_index_consistent(&conn);
     }
 
     // D3：过期单元多时清空索引后整体重建
@@ -292,7 +297,7 @@ mod tests {
         assert!(counts.rebuilt, "{:?}", counts);
         assert_eq!((counts.removed, counts.created), (24, 24), "重建前的全部单元被清掉，再为全部有效份建单元");
         assert_eq!(matches(&conn, "s0.jsonl 第 1 轮"), 1, "重新写入的内容只出现一次");
-        assert_consistent(&conn);
+        assert_index_consistent(&conn);
     }
 
     // D3：没有变化时不写库
@@ -311,6 +316,6 @@ mod tests {
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap();
         assert_eq!(frames, 0, "没有变化时 WAL 里不应有新帧");
-        assert_consistent(&conn);
+        assert_index_consistent(&conn);
     }
 }

@@ -194,9 +194,11 @@ fn ingest_files_into(
     restore_interrupted_swap(db_path)?;
     let mut conn = schema::open(db_path)?;
     let written = ingest_each(&mut conn, files, now_ms, report);
-    // 循环中途出错时，已提交的文件也要参与重算，否则有效份视图里会有重复（D6）
+    // 循环中途出错时，已提交的文件也要参与重算，否则有效份视图里会有重复（D6）。
+    // 检索单元与索引紧跟有效份同步，同一个事务（N5b D3）；重建走同一条路径，新库自然带完整索引。
     let tx = conn.transaction()?;
     report.duplicate_identities = recompute_canonical(&tx)?;
+    super::search_index::refresh(&tx)?;
     tx.commit()?;
     written?;
     Ok(conn)
@@ -1044,6 +1046,163 @@ mod tests {
         out
     }
 
+    fn index_is_consistent(db: &Path) {
+        crate::store::search_index::assert_index_consistent(&Connection::open(db).unwrap());
+    }
+
+    /// 这个记录标识的轮次，有检索单元的那些在哪个会话下。
+    fn unit_owners(db: &Path, record_id: &str) -> Vec<String> {
+        let conn = Connection::open(db).unwrap();
+        let mut v: Vec<String> = conn
+            .prepare(
+                "SELECT s.source_session_id FROM search_units u JOIN turns t ON t.id = u.turn_id
+                 JOIN sessions s ON s.id = t.session_id WHERE t.record_id = ?1",
+            )
+            .unwrap()
+            .query_map([record_id], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// 检索单元按自然键（来源文件名、行号、类型、动作位置）列出，不含库内主键。
+    /// 只取文件名，不同临时目录里的同一组 fixture 也能比较。
+    fn unit_keys(db: &Path) -> Vec<(String, Option<i64>, String, Option<i64>)> {
+        let conn = Connection::open(db).unwrap();
+        let mut v: Vec<(String, Option<i64>, String, Option<i64>)> = conn
+            .prepare(
+                "SELECT s.source_path, t.source_line, 'turn', NULL FROM search_units u
+                   JOIN turns t ON t.id = u.turn_id JOIN sessions s ON s.id = t.session_id
+                 UNION ALL
+                 SELECT s.source_path, a.source_line, 'action', a.idx FROM search_units u
+                   JOIN actions a ON a.id = u.action_id JOIN sessions s ON s.id = a.session_id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                let path: String = r.get(0)?;
+                let name = Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
+                Ok((name, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn phrase_hits(db: &Path, phrase: &str) -> i64 {
+        Connection::open(db)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?1", [format!("\"{}\"", phrase)], |r| r.get(0))
+            .unwrap()
+    }
+
+    // trace-search「新采集的内容可以搜到」「文件被改写」
+    #[test]
+    fn index_follows_new_and_rewritten_files() {
+        let dir = TempDir::new("index_rewrite");
+        let files = copy_fixtures(&dir);
+        ingest_files(&dir.db(), &files, NOW);
+        index_is_consistent(&dir.db());
+        assert!(count(&Connection::open(dir.db()).unwrap(), "search_units") > 0);
+
+        let main = &files[0].path;
+        let original = std::fs::read_to_string(main).unwrap();
+        let record = concat!(
+            r#"{"parentUuid":"u-023","isSidechain":false,"type":"user","uuid":"u-900","#,
+            r#""timestamp":"2026-03-01T10:01:00.000Z","sessionId":"demo-session-0001","#,
+            r#""message":{"role":"user","content":"追加的一个问题"}}"#,
+            "\n"
+        );
+        std::fs::write(main, format!("{}{}", original, record)).unwrap();
+        ingest_files(&dir.db(), &files, NOW + 1);
+        index_is_consistent(&dir.db());
+        assert_eq!(phrase_hits(&dir.db(), "追加的一个问题"), 1);
+
+        // 去掉这一轮（文件变短、修改时间变化）再采集
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(main, &original).unwrap();
+        ingest_files(&dir.db(), &files, NOW + 2);
+        index_is_consistent(&dir.db());
+        assert_eq!(phrase_hits(&dir.db(), "追加的一个问题"), 0, "去掉的那一轮不应再搜到");
+    }
+
+    // trace-search「大量内容重新采集」：规则版本升级，全部文件重采
+    #[test]
+    fn index_survives_reingesting_everything() {
+        let dir = TempDir::new("index_reingest_all");
+        let files = stage(&dir, &["sess-orig", "sess-resume", "sess-fork-c", "sess-pure"]);
+        ingest_files(&dir.db(), &files, NOW);
+        let before = unit_keys(&dir.db());
+        Connection::open(dir.db()).unwrap().execute("UPDATE source_files SET mask_version = mask_version - 1", []).unwrap();
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!(r.files_processed, 4);
+        index_is_consistent(&dir.db());
+        assert_eq!(unit_keys(&dir.db()), before);
+    }
+
+    // trace-search「没有变化时索引不变」
+    #[test]
+    fn unchanged_ingest_leaves_the_index_alone() {
+        let dir = TempDir::new("index_quiet");
+        let files = stage(&dir, &["sess-orig", "sess-resume"]);
+        ingest_files(&dir.db(), &files, NOW);
+        let snapshot = |db: &Path| -> (i64, i64, i64) {
+            let c = Connection::open(db).unwrap();
+            c.query_row(
+                "SELECT (SELECT COUNT(*) FROM search_units), (SELECT coalesce(max(id), 0) FROM search_units),
+                        (SELECT COUNT(*) FROM search_fts_docsize)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        let before = snapshot(&dir.db());
+        assert!(before.0 > 0);
+        let wal = |mode: &str| -> i64 {
+            Connection::open(dir.db())
+                .unwrap()
+                .query_row(&format!("PRAGMA wal_checkpoint({})", mode), [], |r| r.get(1))
+                .unwrap()
+        };
+        wal("TRUNCATE");
+        let r = ingest_files(&dir.db(), &files, NOW + 1);
+        assert_eq!(r.files_skipped, 2);
+        assert_eq!(snapshot(&dir.db()), before);
+        assert_eq!(wal("PASSIVE"), 0, "没有变化的采集不应写库（重算和同步都不写）");
+    }
+
+    // trace-search「来源已不存在的会话」：内容还在库里，单元也在
+    #[test]
+    fn units_of_a_deleted_source_stay() {
+        let dir = TempDir::new("index_missing");
+        let files = stage(&dir, &["sess-orig", "sess-pure"]);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        let before = unit_keys(&dir.db());
+        std::fs::remove_file(&files[1].path).unwrap();
+        let r = ingest_root(&dir.db(), &root, NOW + 1);
+        assert_eq!(r.files_newly_missing, 1);
+        index_is_consistent(&dir.db());
+        assert_eq!(unit_keys(&dir.db()), before);
+    }
+
+    // trace-store「重建后内容一致」：新库带完整索引，单元集合按自然键相同
+    #[test]
+    fn rebuild_carries_the_same_index() {
+        let dir = TempDir::new("index_rebuild");
+        stage(&dir, &["sess-orig", "sess-resume", "sess-fork-c"]);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        let before = unit_keys(&dir.db());
+        assert!(!before.is_empty());
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        index_is_consistent(&dir.db());
+        assert_eq!(unit_keys(&dir.db()), before);
+    }
+
     // 规格 trace-store「续接会话复制了原会话的历史」
     #[test]
     fn resumed_session_copies_are_valid_under_the_original_in_either_order() {
@@ -1056,6 +1215,9 @@ mod tests {
         f2.reverse();
         ingest_files(&d2.db(), &f2, NOW);
         assert_eq!(canonical_set(&d1.db()), canonical_set(&d2.db()));
+        index_is_consistent(&d1.db());
+        index_is_consistent(&d2.db());
+        assert_eq!(unit_keys(&d1.db()), unit_keys(&d2.db()));
         for id in ["u-o1", "u-o2"] {
             assert_eq!(turn_owner(&d1.db(), id), "sess-orig");
         }
@@ -1077,9 +1239,14 @@ mod tests {
         let copy: i64 =
             conn.query_row("SELECT is_copy FROM canonical_turns WHERE record_id = 'u-o1'", [], |r| r.get(0)).unwrap();
         assert_eq!(copy, 1);
+        index_is_consistent(&dir.db());
+        assert_eq!(unit_owners(&dir.db(), "u-o1"), vec!["sess-resume".to_string()]);
         ingest_files(&dir.db(), &files, NOW + 1);
         assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-orig");
         assert_eq!(action_owner(&dir.db(), "call-o2"), "sess-orig");
+        // trace-search「有效份换了」：检索单元跟着有效份换到原会话下
+        index_is_consistent(&dir.db());
+        assert_eq!(unit_owners(&dir.db(), "u-o1"), vec!["sess-orig".to_string()]);
     }
 
     // 规格 trace-store「分叉改写了会话标识」
@@ -1623,6 +1790,8 @@ mod tests {
             assert_eq!(turn_owner(&dir.db(), id), "sess-orig");
         }
         canonical_counts_are_consistent(&dir.db());
+        index_is_consistent(&dir.db());
+        assert!(count(&Connection::open(dir.db()).unwrap(), "search_units") > 0);
     }
 
     /// 模拟换库时被中断：原来的库只剩在 `.bak` 里。
