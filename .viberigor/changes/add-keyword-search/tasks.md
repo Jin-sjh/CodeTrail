@@ -94,7 +94,7 @@
 
 ## 3. 查询与收尾（CP3）
 
-- [ ] 3.1 查询词的切分与校验
+- [x] 3.1 查询词的切分与校验
   - Files: `src-tauri/src/store/search.rs`（新增）、`src-tauri/src/store/mod.rs`
   - Steps:
     - 先写会失败的测试。
