@@ -19,7 +19,7 @@
   - No test needed: 只记录基线。
   - Depends on: 无
 
-- [ ] 1.2 第 2 版的新库与降级 SQL
+- [x] 1.2 第 2 版的新库与降级 SQL
   - Files: `src-tauri/src/store/schema.rs`
   - Steps:
     - 先写会失败的测试，再改代码。

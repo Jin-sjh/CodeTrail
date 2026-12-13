@@ -9,6 +9,7 @@
 | 任务 | 运行的命令或检查 | 结果 | 备注 |
 |---|---|---|---|
 | 1.1 基线 | `cargo clippy …`（含 `--all-targets`）；`cargo test …`；`npm test` | clippy 主目标 7 个警告、测试目标 23 个（7 个重复）；195 通过、2 忽略（两个冒烟）；前端 4 个文件 27 通过 | 改动前在 3b1af80 上运行，与 N2 收尾时记录的一致 |
+| 1.2 | `cargo test … store::`；`cargo test …` 全量；`cargo clippy …`（含 `--all-targets`） | 全量 197 通过、2 忽略（基线 195 + 新增 2）。新增 `new_db_has_search_objects`（首次采集建库：版本 2，三个检索对象都在）、`downgrade_restores_the_v1_schema`（降级后 `sqlite_master` 的 type、name、sql 与只执行 `SCHEMA_V1` 的库相同，版本 1，`sqlite_sequence` 里没有 `search_units`）；改用 `DB_VERSION` 与 `DB_VERSION + 1` 的 5 个现有测试通过；`every_foreign_key_child_column_is_indexed` 未改仍通过（外键数 5）；clippy 主目标 7、测试目标 23，与基线相同 | 新库的测试先以断言失败（版本仍是 1）；降级的测试先失败在插入检索单元这一步（表还不存在），实现后通过。改坏复核：从降级 SQL 里去掉 `DROP TABLE search_units`，降级测试失败，恢复后通过。5 个改过的现有测试与版本号无关，改动前后都通过。新增 `StoreError::MigrationFailed`（文案“库升级失败，原来的库没有改动: …”）；第 1 版的库暂时返回这个错误，1.4 实现迁移。`DOWNGRADE_V2_TO_V1` 只有测试用，加了带原因的 `dead_code` 豁免 |
 
 ## 规格一致性
 

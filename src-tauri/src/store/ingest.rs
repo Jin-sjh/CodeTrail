@@ -1544,13 +1544,14 @@ mod tests {
         let dir = TempDir::new("rebuild_newer");
         copy_fixtures(&dir);
         ingest_root(&dir.db(), &dir.0.join("projects"), NOW);
-        Connection::open(dir.db()).unwrap().pragma_update(None, "user_version", 2).unwrap();
+        let newer = schema::DB_VERSION + 1;
+        Connection::open(dir.db()).unwrap().pragma_update(None, "user_version", newer).unwrap();
         match rebuild(&dir.db(), &dir.0.join("projects"), NOW + 1) {
-            Err(StoreError::NewerVersion { found: 2, .. }) => {}
+            Err(StoreError::NewerVersion { found, .. }) if found == newer => {}
             other => panic!("应拒绝: {:?}", other.map(|_| ())),
         }
         let v: i64 = Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, newer);
         assert!(leftovers(&dir).is_empty());
     }
 
@@ -1657,10 +1658,11 @@ mod tests {
         copy_fixtures(&dir);
         let root = dir.0.join("projects");
         ingest_root(&dir.db(), &root, NOW);
-        Connection::open(dir.db()).unwrap().pragma_update(None, "user_version", 2).unwrap();
+        let newer = schema::DB_VERSION + 1;
+        Connection::open(dir.db()).unwrap().pragma_update(None, "user_version", newer).unwrap();
         interrupt_swap(&dir.db());
         // 恢复回来的是版本更新的库，所以重建会被拒绝，说明它确实被恢复了
-        assert!(matches!(rebuild(&dir.db(), &root, NOW + 1), Err(StoreError::NewerVersion { found: 2, .. })));
+        assert!(matches!(rebuild(&dir.db(), &root, NOW + 1), Err(StoreError::NewerVersion { found, .. }) if found == newer));
         assert!(dir.db().exists());
         assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
     }
