@@ -7,7 +7,7 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 10（v2 N5b：add-keyword-search）
 - 分支：main（PR #1 至 #6 全部已合并；远端 main 在 20b17fe）
-- 当前阶段与步骤：v2 N5b 阶段 1 已确认，下一步阶段 2
+- 当前阶段与步骤：v2 N5b 阶段 2 已确认，下一步阶段 3
 - 当前需求及其目录：`.viberigor/changes/add-keyword-search/`（需求来源 v2 的 N5b）
 - 本任务起点提交与最近一次提交：起点 20b17fe；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
@@ -263,3 +263,4 @@
 | 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
 |---|---|---|---|---|---|---|
 | S10-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`（与 N2 同一版）；N5b 紧接 N2 是 2026-12-11 已定；2026-12-13 追问 4 项：L3（文档预估 L2，与定级标准冲突）、只做库函数、短查询退回子串匹配、同意真实数据冒烟；核实 bundled SQLite 3.45 已开 FTS5，不需新依赖 | 用户 2026-12-13 确认 |
+| S10-2 | 2 方案 | design.md、trace-search 与 trace-store 规格变更、工程评审；用户确认 | vr-spec-propose、vr-source-driven-development、独立评审子 agent | 已完成 | FTS5 官方文档核对 + bundled SQLite 3.45.0 实测（scratch crate、虚构数据）：trigram 中文/路径/函数名命中、少于 3 字返回空、contentless_delete 按 rowid 删、snippet 为 NULL、json_tree 可用；本机库只读统计（只看数字）：有效份文本约 86 MiB；索引体积在临时库实测 A 全部行 +267 / B 有效份 +186 / C 去读文件输出 +158 MiB，用户选 B；design.md D1–D8；规格变更：新增 trace-search 6 条需求，修改 trace-store 2 条需求（原有场景全保留）；提案 Impact 与验收 2 同步修改；工程评审 0 C、6 W、4 S 全部采纳：W1 FTS5 逐行删除慢经复核属实（release 11k 单元 20.9 s，三种表都慢），D1 去掉外键与触发器、D3 集中删除并按比例整体重建；2026-12-13 用户确认 | 阶段 3 |
