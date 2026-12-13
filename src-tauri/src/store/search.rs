@@ -3,8 +3,8 @@
 //! 两个函数都只读库，从检索单元出发、要求目标是有效份，所以只返回有效的那份。
 //! 这里的类型就是给 N7（MCP）、N8（时间线）的契约，结果类型可以直接序列化返回。
 
-// N7 接入之前只有测试调用；3.3 之前测试也没用到全部类型，3.3 改回 cfg_attr(not(test))
-#![allow(dead_code)]
+// N7 接入之前只有测试调用
+#![cfg_attr(not(test), allow(dead_code))]
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -143,13 +143,72 @@ pub(crate) fn parse_query(text: &str) -> Result<Query, StoreError> {
     })
 }
 
+/// 关键词检索：结果的检索文本里同时包含所有的词（D6）。长词走全文索引，短词用子串匹配；
+/// 片段围绕第一个命中的词截取。查询为空或太长时返回错误。
+pub fn search(
+    conn: &Connection,
+    text: &str,
+    filter: &SearchFilter,
+    order: SearchOrder,
+    page: Page,
+) -> Result<SearchPage, StoreError> {
+    let query = parse_query(text)?;
+    let terms: Vec<&str> = query.terms().map(String::as_str).collect();
+    run(conn, Some(&query), filter, order, page, |body| keyword_snippet(body, &terms))
+}
+
+/// 片段里命中词前后各取的字符数。
+const CONTEXT_CHARS: usize = 40;
+
+/// 围绕第一个命中的词截取片段（D6）。先按 ASCII 不分大小写找，找不到再逐字符做 Unicode 小写后找
+/// （与 trigram 的大小写规则对齐），仍找不到时取开头。
+fn keyword_snippet(body: &str, terms: &[&str]) -> String {
+    let chars: Vec<char> = body.chars().collect();
+    let ascii = |c: char| vec![c.to_ascii_lowercase()];
+    let unicode = |c: char| c.to_lowercase().collect::<Vec<char>>();
+    let hit = first_hit(&chars, terms, &ascii).or_else(|| first_hit(&chars, terms, &unicode));
+    match hit {
+        Some((start, end)) => {
+            let from = start.saturating_sub(CONTEXT_CHARS);
+            window(body, from, (start - from) + (end - start) + CONTEXT_CHARS)
+        }
+        None => head_snippet(body, HEAD_SNIPPET_CHARS),
+    }
+}
+
+/// 所有词里最早出现的那个，在原文里的字符区间 `[start, end)`。
+/// 先把原文逐字符折叠（折叠后可能变长），记下每个折叠字符来自原文的哪个位置，再映射回去。
+fn first_hit(chars: &[char], terms: &[&str], fold: &dyn Fn(char) -> Vec<char>) -> Option<(usize, usize)> {
+    let mut folded: Vec<char> = Vec::with_capacity(chars.len());
+    let mut origin: Vec<usize> = Vec::with_capacity(chars.len());
+    for (i, &c) in chars.iter().enumerate() {
+        for f in fold(c) {
+            folded.push(f);
+            origin.push(i);
+        }
+    }
+    let mut best: Option<(usize, usize)> = None;
+    for term in terms {
+        let needle: Vec<char> = term.chars().flat_map(fold).collect();
+        if needle.is_empty() || needle.len() > folded.len() {
+            continue;
+        }
+        if let Some(pos) = folded.windows(needle.len()).position(|w| w == needle.as_slice()) {
+            let span = (origin[pos], origin[pos + needle.len() - 1] + 1);
+            if !matches!(best, Some(b) if b.0 <= span.0) {
+                best = Some(span);
+            }
+        }
+    }
+    best
+}
+
 /// `list` 的片段长度（字符）。
 const HEAD_SNIPPET_CHARS: usize = 120;
 
 /// 结构化查询：按过滤条件列出检索单元，按时间排序、分页（D5）。片段取检索文本开头 120 个字。
 pub fn list(conn: &Connection, filter: &SearchFilter, order: SearchOrder, page: Page) -> Result<SearchPage, StoreError> {
-    let order = if order == SearchOrder::Relevance { SearchOrder::Newest } else { order };
-    run(conn, filter, order, page, |body| head_snippet(body, HEAD_SNIPPET_CHARS))
+    run(conn, None, filter, order, page, |body| head_snippet(body, HEAD_SNIPPET_CHARS))
 }
 
 /// 单元所在的轮次：轮次单元是它自己，动作单元是动作所在的轮次。
@@ -175,6 +234,7 @@ const NATURAL_KEY: &str = "s.source_path, line, (CASE u.kind WHEN 'turn' THEN 0 
 /// 避免对全部命中现算检索文本。
 fn run(
     conn: &Connection,
+    query: Option<&Query>,
     filter: &SearchFilter,
     order: SearchOrder,
     page: Page,
@@ -184,6 +244,20 @@ fn run(
 
     let mut conds: Vec<String> = vec![UNIT_CANONICAL.to_string()];
     let mut args: Vec<Value> = Vec::new();
+    // 长词：全文索引的候选；短词：在候选（没有长词时是全部单元）的检索文本里做子串匹配
+    let fts = query.and_then(Query::fts_expr);
+    let from = match &fts {
+        Some(expr) => {
+            conds.push("search_fts MATCH ?".into());
+            args.push(Value::Text(expr.clone()));
+            format!("search_fts JOIN {}", UNIT_FROM.replacen("search_units u", "search_units u ON u.id = search_fts.rowid", 1))
+        }
+        None => UNIT_FROM.to_string(),
+    };
+    for term in query.map(|q| q.short.as_slice()).unwrap_or_default() {
+        conds.push("instr(lower((SELECT b.body FROM search_unit_bodies b WHERE b.id = u.id)), lower(?)) > 0".into());
+        args.push(Value::Text(term.clone()));
+    }
     if let Some(p) = &filter.project_path {
         conds.push("s.project_path = ?".into());
         args.push(Value::Text(p.clone()));
@@ -215,8 +289,11 @@ fn run(
         UnitKinds::Turns => conds.push("u.kind = 'turn'".into()),
         UnitKinds::Actions => conds.push("u.kind = 'action'".into()),
     }
-    let order_by = match order {
-        SearchOrder::Oldest => format!("time ASC NULLS LAST, {}", NATURAL_KEY),
+    let order_by = match (order, &fts) {
+        (SearchOrder::Oldest, _) => format!("time ASC NULLS LAST, {}", NATURAL_KEY),
+        // 相关度（bm25，越小越相关）相同时按时间、再按自然键；
+        // 没有长词（结构化查询、全是短词）时没有相关度，按从新到旧
+        (SearchOrder::Relevance, Some(_)) => format!("search_fts.rank, time DESC NULLS LAST, {}", NATURAL_KEY),
         _ => format!("time DESC NULLS LAST, {}", NATURAL_KEY),
     };
     let limit = page.effective_limit();
@@ -229,7 +306,7 @@ fn run(
           LIMIT ? OFFSET ?",
         line = UNIT_LINE,
         time = UNIT_TIME,
-        from = UNIT_FROM,
+        from = from,
         conds = conds.join(" AND "),
         order_by = order_by,
     );
@@ -488,6 +565,155 @@ mod tests {
         let expect = ["x1.jsonl:turn:0", "x1.jsonl:turn:1", "x2.jsonl:turn:0"];
         assert_eq!(all(&conn, &SearchFilter::default(), SearchOrder::Newest), expect);
         assert_eq!(all(&conn, &SearchFilter::default(), SearchOrder::Oldest), expect);
+    }
+
+    // ---- 关键词检索 ----
+
+    /// 检索用的语料：中文、英文、函数名、Windows 路径、报错码、西里尔字母；一份复制；一个来源已删除的会话。
+    fn corpus(name: &str) -> (TempDir, Connection) {
+        let dir = TempDir::new(name);
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let s = add_session(&conn, "s.jsonl", "claude_code", "/p");
+        let t0 = add_turn(&conn, s, 0, 1, Some(1000), "如何修复空指针报错，检查 parse_session 的返回值", true);
+        add_action(&conn, t0, 0, 2, Some(1100), "Read", r#"{"file_path":"D:\\proj\\src\\main.rs"}"#, "fn main() {}", &[]);
+        add_action(&conn, t0, 1, 3, Some(1200), "Bash", r#"{"command":"cargo build"}"#, "error[E0599]: no method named `foo` found\nHello World", &[]);
+        add_turn(&conn, s, 1, 4, Some(2000), "ПРИВЕТ мир 密钥 轮换", true);
+        add_turn(&conn, s, 2, 5, Some(3000), "error handling in Rust 报错", true);
+        let c = add_session(&conn, "copy.jsonl", "claude_code", "/p");
+        add_turn(&conn, c, 0, 1, Some(1000), "如何修复空指针报错，检查 parse_session 的返回值", false);
+        let g = add_session(&conn, "gone.jsonl", "claude_code", "/p");
+        add_turn(&conn, g, 0, 1, Some(500), "来源已删除的会话内容", true);
+        conn.execute("UPDATE source_files SET missing = 1 WHERE path = 'gone.jsonl'", []).unwrap();
+        sync(&mut conn);
+        (dir, conn)
+    }
+
+    fn found(conn: &Connection, text: &str, order: SearchOrder) -> Vec<String> {
+        let page = search(conn, text, &SearchFilter::default(), order, Page::first(MAX_PAGE)).unwrap();
+        labels(&page)
+    }
+
+    fn found_set(conn: &Connection, text: &str) -> Vec<String> {
+        let mut v = found(conn, text, SearchOrder::Newest);
+        v.sort();
+        v
+    }
+
+    // trace-search「各类内容都能搜到」
+    #[test]
+    fn every_kind_of_content_is_found() {
+        let (_d, conn) = corpus("search_kinds");
+        assert_eq!(found_set(&conn, "空指针"), ["s.jsonl:turn:0"]);
+        assert_eq!(found_set(&conn, "hello world"), ["s.jsonl:action:0:1"]);
+        assert_eq!(found_set(&conn, "HELLO"), ["s.jsonl:action:0:1"], "英文不分大小写");
+        assert_eq!(found_set(&conn, "parse_session"), ["s.jsonl:turn:0"]);
+        assert_eq!(found_set(&conn, "D:\\proj\\src\\main.rs"), ["s.jsonl:action:0:0"], "单个反斜杠的路径");
+        assert_eq!(found_set(&conn, "E0599"), ["s.jsonl:action:0:1"]);
+    }
+
+    // trace-search「两个字的词」
+    #[test]
+    fn two_character_terms_are_found() {
+        let (_d, conn) = corpus("search_short");
+        assert_eq!(found_set(&conn, "密钥"), ["s.jsonl:turn:1"]);
+        assert_eq!(found_set(&conn, "报错"), ["s.jsonl:turn:0", "s.jsonl:turn:2"]);
+        assert_eq!(found_set(&conn, "fn"), ["s.jsonl:action:0:0"]);
+        assert_eq!(found_set(&conn, "FN"), ["s.jsonl:action:0:0"], "短词的英文也不分大小写");
+    }
+
+    // trace-search「多个词」：长词和短词混合，都要满足
+    #[test]
+    fn all_terms_must_match() {
+        let (_d, conn) = corpus("search_and");
+        assert_eq!(found_set(&conn, "报错 Rust"), ["s.jsonl:turn:2"]);
+        assert_eq!(found_set(&conn, "密钥 轮换"), ["s.jsonl:turn:1"]);
+        assert!(found_set(&conn, "空指针 Rust").is_empty());
+    }
+
+    // trace-search「输入里有查询语法的符号」
+    #[test]
+    fn syntax_characters_are_literal() {
+        let (_d, conn) = corpus("search_syntax");
+        for text in ["a\"b", "(x) AND y", "abc*", "NOT error", "error OR rust"] {
+            let r = search(&conn, text, &SearchFilter::default(), SearchOrder::Relevance, Page::first(10));
+            assert!(r.is_ok(), "{} 报错: {:?}", text, r.err());
+        }
+        assert!(found_set(&conn, "NOT error").is_empty(), "NOT 是字面的词");
+        assert_eq!(found_set(&conn, "`foo`"), ["s.jsonl:action:0:1"]);
+    }
+
+    // trace-search「查询为空」
+    #[test]
+    fn blank_search_is_an_error() {
+        let (_d, conn) = corpus("search_blank");
+        let e = search(&conn, " \u{3000} ", &SearchFilter::default(), SearchOrder::Relevance, Page::first(10)).unwrap_err();
+        assert_eq!(e.to_string(), "查询为空");
+    }
+
+    // trace-search「按相关度排序时没有长词」；有长词时结果确定
+    #[test]
+    fn relevance_needs_a_long_term() {
+        let (_d, conn) = corpus("search_rank");
+        assert_eq!(found(&conn, "报错", SearchOrder::Relevance), ["s.jsonl:turn:2", "s.jsonl:turn:0"], "从新到旧");
+        assert_eq!(found(&conn, "报错", SearchOrder::Oldest), ["s.jsonl:turn:0", "s.jsonl:turn:2"]);
+        let first = found(&conn, "error", SearchOrder::Relevance);
+        assert_eq!(first.len(), 2);
+        assert_eq!(found(&conn, "error", SearchOrder::Relevance), first);
+    }
+
+    // trace-search「结果带引用信息」
+    #[test]
+    fn hits_carry_location_and_matching_snippet() {
+        let (_d, conn) = corpus("search_fields");
+        let page = search(&conn, "e0599", &SearchFilter::default(), SearchOrder::Relevance, Page::first(10)).unwrap();
+        assert_eq!(page.hits.len(), 1);
+        let h = &page.hits[0];
+        assert_eq!(
+            (h.kind.as_str(), h.source.as_str(), h.session_id.as_str(), h.source_path.as_str(), h.source_line),
+            ("action", "claude_code", "sid-s.jsonl", "s.jsonl", Some(3))
+        );
+        assert_eq!((h.turn_index, h.action_index, h.tool_name.as_deref(), h.time_ms), (0, Some(1), Some("Bash"), Some(1200)));
+        assert!(h.snippet.contains("E0599"), "{}", h.snippet);
+    }
+
+    // trace-search「同一轮只出现一次」「来源已不存在的会话」；过滤同样适用于检索
+    #[test]
+    fn copies_missing_sources_and_filters() {
+        let (_d, conn) = corpus("search_copies");
+        assert_eq!(found(&conn, "空指针", SearchOrder::Newest), ["s.jsonl:turn:0"]);
+        assert_eq!(found(&conn, "来源已删除", SearchOrder::Newest), ["gone.jsonl:turn:0"]);
+        let turns = SearchFilter { kinds: UnitKinds::Turns, ..Default::default() };
+        let page = search(&conn, "error", &turns, SearchOrder::Newest, Page::first(10)).unwrap();
+        assert_eq!(labels(&page), ["s.jsonl:turn:2"]);
+        let late = SearchFilter { from_ms: Some(1150), ..Default::default() };
+        let page = search(&conn, "error", &late, SearchOrder::Oldest, Page::first(1)).unwrap();
+        assert_eq!((labels(&page), page.next_offset), (vec!["s.jsonl:action:0:1".to_string()], Some(1)));
+    }
+
+    // D6：命中词在开头、中间、结尾时的截断标记
+    #[test]
+    fn snippet_is_centred_on_the_first_hit() {
+        let x = "x".repeat(100);
+        let y = "y".repeat(100);
+        assert_eq!(keyword_snippet(&format!("KEY{}", x), &["key"]), format!("KEY{}…", "x".repeat(40)));
+        assert_eq!(keyword_snippet(&format!("{}KEY{}", y, x), &["key"]), format!("…{}KEY{}…", "y".repeat(40), "x".repeat(40)));
+        assert_eq!(keyword_snippet(&format!("{}KEY", y), &["key"]), format!("…{}KEY", "y".repeat(40)));
+        assert_eq!(keyword_snippet("前\n命中词\n后", &["命中"]), "前 命中词 后");
+        // 第一个出现的词决定位置，与词在查询里的顺序无关
+        assert_eq!(keyword_snippet(&format!("bb{}aa", y), &["aa", "bb"]), format!("bb{}…", "y".repeat(40)));
+    }
+
+    // D6：trigram 按 Unicode 大小写命中时，片段里也有命中的词；都找不到时取开头
+    #[test]
+    fn snippet_handles_unicode_case_and_misses() {
+        assert_eq!(keyword_snippet("ПРИВЕТ мир", &["привет"]), "ПРИВЕТ мир");
+        let long = format!("{}ПРИВЕТ", "z".repeat(100));
+        assert_eq!(keyword_snippet(&long, &["привет"]), format!("…{}ПРИВЕТ", "z".repeat(40)));
+        assert_eq!(keyword_snippet("没有命中的文本", &["abc"]), "没有命中的文本");
+        let (_d, conn) = corpus("search_unicode");
+        let page = search(&conn, "привет", &SearchFilter::default(), SearchOrder::Relevance, Page::first(10)).unwrap();
+        assert_eq!(labels(&page), ["s.jsonl:turn:1"]);
+        assert!(page.hits[0].snippet.contains("ПРИВЕТ"), "{}", page.hits[0].snippet);
     }
 
     // D5：同步之前的过期单元不出现

@@ -119,7 +119,7 @@
     - 全量 `cargo test …` 通过。
   - Depends on: 3.1
 
-- [ ] 3.3 关键词检索 `search` 与命中片段
+- [x] 3.3 关键词检索 `search` 与命中片段
   - Files: `src-tauri/src/store/search.rs`
   - Steps:
     - 先写会失败的测试，会话内容在测试里生成，含中文、英文短语、函数名、Windows 路径、报错码、西里尔字母。
