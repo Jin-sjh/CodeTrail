@@ -104,7 +104,7 @@
   - Verify: `cargo test … store::search` 通过，覆盖：两个汉字是短词、三个汉字是长词；全角空格、制表符也能切分；重复词只留一个；`a"b`、`(x)`、`AND`、`y*` 生成的表达式能被 `search_fts MATCH` 接受（在空的第 2 版库上执行不报错）；空查询和超长查询的错误文案；`limit` 为 0 和 1000 时分别按 1 和 100；全量 `cargo test …` 通过。
   - Depends on: 2.1
 
-- [ ] 3.2 结构化查询 `list`
+- [x] 3.2 结构化查询 `list`
   - Files: `src-tauri/src/store/search.rs`
   - Steps:
     - 先写会失败的测试：在测试运行时生成两个项目、两种来源标签（改库里 `sessions.source` 即可）、不同时间、触达不同文件的虚构会话并采集。

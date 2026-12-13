@@ -6,6 +6,7 @@
 // N7 接入之前只有测试调用；3.3 之前测试也没用到全部类型，3.3 改回 cfg_attr(not(test))
 #![allow(dead_code)]
 
+use rusqlite::Connection;
 use serde::Serialize;
 
 use super::StoreError;
@@ -142,11 +143,391 @@ pub(crate) fn parse_query(text: &str) -> Result<Query, StoreError> {
     })
 }
 
+/// `list` 的片段长度（字符）。
+const HEAD_SNIPPET_CHARS: usize = 120;
+
+/// 结构化查询：按过滤条件列出检索单元，按时间排序、分页（D5）。片段取检索文本开头 120 个字。
+pub fn list(conn: &Connection, filter: &SearchFilter, order: SearchOrder, page: Page) -> Result<SearchPage, StoreError> {
+    let order = if order == SearchOrder::Relevance { SearchOrder::Newest } else { order };
+    run(conn, filter, order, page, |body| head_snippet(body, HEAD_SNIPPET_CHARS))
+}
+
+/// 单元所在的轮次：轮次单元是它自己，动作单元是动作所在的轮次。
+/// 过期单元（目标已删除）在这一步连接不上，自然不出现。
+const UNIT_FROM: &str = "search_units u
+  LEFT JOIN actions a ON a.id = u.action_id
+  JOIN turns t ON t.id = coalesce(u.turn_id, a.turn_id)
+  JOIN sessions s ON s.id = t.session_id";
+
+/// 只要有效份；同步之前目标已变成非有效份的单元也被排除。
+const UNIT_CANONICAL: &str = "(CASE u.kind WHEN 'turn' THEN t.is_canonical ELSE a.is_canonical END) = 1";
+
+/// 单元的时间：轮次取开始时间；动作取开始时间，为空时取所在轮次的开始时间。
+const UNIT_TIME: &str = "(CASE u.kind WHEN 'turn' THEN t.started_at_ms ELSE coalesce(a.started_at_ms, t.started_at_ms) END)";
+
+const UNIT_LINE: &str = "(CASE u.kind WHEN 'turn' THEN t.source_line ELSE a.source_line END)";
+
+/// 平局时的自然键：来源路径、行号、类型（轮次在前）、动作位置，最后才是库内 id。
+/// 自然键在重建前后不变，所以重建前后同样的查询顺序相同。
+const NATURAL_KEY: &str = "s.source_path, line, (CASE u.kind WHEN 'turn' THEN 0 ELSE 1 END), a.idx, u.id";
+
+/// 按过滤条件取一页：先取 id 和位置信息，再只为这一页的单元读检索文本、生成片段，
+/// 避免对全部命中现算检索文本。
+fn run(
+    conn: &Connection,
+    filter: &SearchFilter,
+    order: SearchOrder,
+    page: Page,
+    snippet: impl Fn(&str) -> String,
+) -> Result<SearchPage, StoreError> {
+    use rusqlite::types::Value;
+
+    let mut conds: Vec<String> = vec![UNIT_CANONICAL.to_string()];
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(p) = &filter.project_path {
+        conds.push("s.project_path = ?".into());
+        args.push(Value::Text(p.clone()));
+    }
+    if let Some(src) = &filter.source {
+        conds.push("s.source = ?".into());
+        args.push(Value::Text(src.clone()));
+    }
+    if let Some(from) = filter.from_ms {
+        conds.push(format!("{} >= ?", UNIT_TIME));
+        args.push(Value::Integer(from));
+    }
+    if let Some(to) = filter.to_ms {
+        conds.push(format!("{} < ?", UNIT_TIME));
+        args.push(Value::Integer(to));
+    }
+    if let Some(path) = &filter.file_path {
+        conds.push(
+            "((u.kind = 'action' AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path = ?))
+              OR (u.kind = 'turn' AND EXISTS (SELECT 1 FROM actions a2 JOIN file_touches f ON f.action_id = a2.id
+                                               WHERE a2.turn_id = t.id AND f.path = ?)))"
+                .into(),
+        );
+        args.push(Value::Text(path.clone()));
+        args.push(Value::Text(path.clone()));
+    }
+    match filter.kinds {
+        UnitKinds::Both => {}
+        UnitKinds::Turns => conds.push("u.kind = 'turn'".into()),
+        UnitKinds::Actions => conds.push("u.kind = 'action'".into()),
+    }
+    let order_by = match order {
+        SearchOrder::Oldest => format!("time ASC NULLS LAST, {}", NATURAL_KEY),
+        _ => format!("time DESC NULLS LAST, {}", NATURAL_KEY),
+    };
+    let limit = page.effective_limit();
+    let sql = format!(
+        "SELECT u.id, u.kind, s.source, s.source_session_id, s.project_path, s.source_path, {line} AS line,
+                t.idx, a.idx, a.tool_name, {time} AS time
+           FROM {from}
+          WHERE {conds}
+          ORDER BY {order_by}
+          LIMIT ? OFFSET ?",
+        line = UNIT_LINE,
+        time = UNIT_TIME,
+        from = UNIT_FROM,
+        conds = conds.join(" AND "),
+        order_by = order_by,
+    );
+    // 多取一条，判断是否还有下一页
+    args.push(Value::Integer(i64::from(limit) + 1));
+    args.push(Value::Integer(i64::from(page.offset)));
+
+    let mut hits: Vec<SearchHit> = conn
+        .prepare(&sql)?
+        .query_map(rusqlite::params_from_iter(args), |r| {
+            Ok(SearchHit {
+                unit_id: r.get(0)?,
+                kind: r.get(1)?,
+                source: r.get(2)?,
+                session_id: r.get(3)?,
+                project_path: r.get(4)?,
+                source_path: r.get(5)?,
+                source_line: r.get(6)?,
+                turn_index: r.get(7)?,
+                action_index: r.get(8)?,
+                tool_name: r.get(9)?,
+                time_ms: r.get(10)?,
+                snippet: String::new(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let next_offset = if hits.len() > limit as usize {
+        hits.truncate(limit as usize);
+        Some(page.offset + limit)
+    } else {
+        None
+    };
+    let mut body = conn.prepare_cached("SELECT body FROM search_unit_bodies WHERE id = ?1")?;
+    for h in &mut hits {
+        let text: String = body.query_row([h.unit_id], |r| r.get(0))?;
+        h.snippet = snippet(&text);
+    }
+    Ok(SearchPage { hits, next_offset })
+}
+
+/// 从第 `start` 个字符起取 `len` 个字符；两头被截断时加“…”，换行等空白换成空格。
+fn window(body: &str, start: usize, len: usize) -> String {
+    let total = body.chars().count();
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(body.chars().skip(start).take(len).map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }));
+    if start + len < total {
+        out.push('…');
+    }
+    out.trim_end().to_string()
+}
+
+fn head_snippet(body: &str, len: usize) -> String {
+    window(body, 0, len)
+}
+
 #[cfg(test)]
 mod tests {
+    use rusqlite::params;
+
     use super::*;
     use crate::store::schema;
     use crate::store::test_util::TempDir;
+
+    // ---- 测试数据：直接写入虚构的会话、轮次、动作和文件触达，再同步索引 ----
+
+    fn add_session(conn: &Connection, path: &str, source: &str, project: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO source_files (source, path, status, missing) VALUES (?1, ?2, 'ok', 0)",
+            params![source, path],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids,
+                                   diagnostics, status_kind, schema_version, source_path)
+             VALUES (?1, ?2, ?3, ?4, '[]', '[]', '[]', 'complete', 1, ?5)",
+            params![file_id, source, format!("sid-{}", path), project, path],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn add_turn(conn: &Connection, sid: i64, idx: i64, line: i64, time: Option<i64>, user: &str, canonical: bool) -> i64 {
+        conn.execute(
+            "INSERT INTO turns (session_id, source, idx, kind, is_copy, is_canonical, image_count, started_at_ms,
+                                user_text, assistant_text, source_line)
+             VALUES (?1, 'x', ?2, 'user', ?3, ?4, 0, ?5, ?6, NULL, ?7)",
+            params![sid, idx, !canonical, canonical, time, user, line],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_action(
+        conn: &Connection,
+        tid: i64,
+        idx: i64,
+        line: i64,
+        time: Option<i64>,
+        tool: &str,
+        input: &str,
+        output: &str,
+        touches: &[&str],
+    ) -> i64 {
+        let sid: i64 = conn.query_row("SELECT session_id FROM turns WHERE id = ?1", [tid], |r| r.get(0)).unwrap();
+        conn.execute(
+            "INSERT INTO actions (turn_id, session_id, source, idx, call_id, is_copy, is_canonical, kind, tool_name,
+                                  input, output, output_has_non_text, started_at_ms, source_line)
+             VALUES (?1, ?2, 'x', ?3, ?4, 0, 1, 'other', ?5, ?6, ?7, 0, ?8, ?9)",
+            params![tid, sid, idx, format!("call-{}-{}", tid, idx), tool, input, output, time, line],
+        )
+        .unwrap();
+        let aid = conn.last_insert_rowid();
+        for (i, path) in touches.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO file_touches (action_id, idx, path, access) VALUES (?1, ?2, ?3, 'write')",
+                params![aid, i as i64, path],
+            )
+            .unwrap();
+        }
+        aid
+    }
+
+    fn sync(conn: &mut Connection) {
+        let tx = conn.transaction().unwrap();
+        crate::store::search_index::refresh(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// 两个项目、两种来源，不同时间、触达不同文件；另有一份不是有效份的复制。
+    fn sample(name: &str) -> (TempDir, Connection) {
+        let dir = TempDir::new(name);
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let a = add_session(&conn, "a.jsonl", "claude_code", "/p/alpha");
+        let a0 = add_turn(&conn, a, 0, 1, Some(1000), "讨论 parse_session 的报错", true);
+        add_action(&conn, a0, 0, 2, Some(1100), "Edit", r#"{"file_path":"src/main.rs"}"#, "ok", &["src/main.rs"]);
+        add_action(&conn, a0, 1, 3, None, "Bash", r#"{"command":"cargo test"}"#, "error[E0599]: no method", &[]);
+        let a1 = add_turn(&conn, a, 1, 4, Some(3000), "第二轮 提问", true);
+        add_action(&conn, a1, 0, 5, Some(3100), "Read", r#"{"file_path":"src/lib.rs"}"#, "内容", &["src/lib.rs"]);
+        let b = add_session(&conn, "b.jsonl", "codex", "/p/beta");
+        let b0 = add_turn(&conn, b, 0, 1, Some(2000), "beta 的问题", true);
+        add_action(&conn, b0, 0, 2, Some(2100), "Edit", r#"{"file_path":"src/main.rs"}"#, "ok", &["src/main.rs"]);
+        add_turn(&conn, b, 1, 3, None, "没有时间的一轮", true);
+        let c = add_session(&conn, "c.jsonl", "claude_code", "/p/alpha");
+        add_turn(&conn, c, 0, 1, Some(1000), "讨论 parse_session 的报错", false);
+        sync(&mut conn);
+        (dir, conn)
+    }
+
+    /// 结果的标签：来源文件、类型、轮次位置、动作位置。
+    fn labels(page: &SearchPage) -> Vec<String> {
+        page.hits
+            .iter()
+            .map(|h| match h.action_index {
+                Some(a) => format!("{}:{}:{}:{}", h.source_path, h.kind, h.turn_index, a),
+                None => format!("{}:{}:{}", h.source_path, h.kind, h.turn_index),
+            })
+            .collect()
+    }
+
+    fn all(conn: &Connection, filter: &SearchFilter, order: SearchOrder) -> Vec<String> {
+        let page = list(conn, filter, order, Page::first(MAX_PAGE)).unwrap();
+        assert_eq!(page.next_offset, None);
+        labels(&page)
+    }
+
+    // trace-search「某个文件的修改历史」
+    #[test]
+    fn list_file_history() {
+        let (_d, conn) = sample("list_file");
+        let actions = SearchFilter { file_path: Some("src/main.rs".into()), kinds: UnitKinds::Actions, ..Default::default() };
+        assert_eq!(all(&conn, &actions, SearchOrder::Oldest), ["a.jsonl:action:0:0", "b.jsonl:action:0:0"]);
+        let turns = SearchFilter { file_path: Some("src/main.rs".into()), kinds: UnitKinds::Turns, ..Default::default() };
+        assert_eq!(all(&conn, &turns, SearchOrder::Oldest), ["a.jsonl:turn:0", "b.jsonl:turn:0"], "轮次里有触达它的动作");
+    }
+
+    // trace-search「某个项目的近期活动」：半开区间，最新的在前；时间相同按自然键
+    #[test]
+    fn list_recent_activity_of_a_project() {
+        let (_d, conn) = sample("list_recent");
+        let f = SearchFilter { project_path: Some("/p/alpha".into()), from_ms: Some(1000), to_ms: Some(3100), ..Default::default() };
+        assert_eq!(
+            all(&conn, &f, SearchOrder::Newest),
+            ["a.jsonl:turn:1", "a.jsonl:action:0:0", "a.jsonl:turn:0", "a.jsonl:action:0:1"],
+            "3100 不在区间内；没有时间的动作取所在轮次的时间 1000，与轮次同时，按行号排在轮次之后"
+        );
+        let f = SearchFilter { project_path: Some("/p/alpha".into()), from_ms: Some(1001), ..Default::default() };
+        assert_eq!(all(&conn, &f, SearchOrder::Oldest), ["a.jsonl:action:0:0", "a.jsonl:turn:1", "a.jsonl:action:1:0"]);
+    }
+
+    // D5：时间为空的单元，有时间过滤时被排除，排序时排在最后
+    #[test]
+    fn units_without_time() {
+        let (_d, conn) = sample("list_no_time");
+        let beta = SearchFilter { project_path: Some("/p/beta".into()), ..Default::default() };
+        assert_eq!(all(&conn, &beta, SearchOrder::Newest), ["b.jsonl:action:0:0", "b.jsonl:turn:0", "b.jsonl:turn:1"]);
+        assert_eq!(all(&conn, &beta, SearchOrder::Oldest), ["b.jsonl:turn:0", "b.jsonl:action:0:0", "b.jsonl:turn:1"]);
+        let timed = SearchFilter { from_ms: Some(0), ..beta };
+        assert_eq!(all(&conn, &timed, SearchOrder::Oldest), ["b.jsonl:turn:0", "b.jsonl:action:0:0"]);
+    }
+
+    // trace-search「过滤」：来源、单元类型；不是有效份的复制不出现
+    #[test]
+    fn list_filters_by_source_and_kind() {
+        let (_d, conn) = sample("list_filters");
+        let codex = SearchFilter { source: Some("codex".into()), ..Default::default() };
+        assert_eq!(all(&conn, &codex, SearchOrder::Oldest), ["b.jsonl:turn:0", "b.jsonl:action:0:0", "b.jsonl:turn:1"]);
+        let turns = SearchFilter { kinds: UnitKinds::Turns, ..Default::default() };
+        assert_eq!(
+            all(&conn, &turns, SearchOrder::Oldest),
+            ["a.jsonl:turn:0", "b.jsonl:turn:0", "a.jsonl:turn:1", "b.jsonl:turn:1"],
+            "c.jsonl 的复制不是有效份"
+        );
+        let everything = all(&conn, &SearchFilter::default(), SearchOrder::Newest);
+        assert_eq!(everything.len(), 8);
+        assert!(everything.iter().all(|l| !l.starts_with("c.jsonl")));
+    }
+
+    // trace-search「翻页不重不漏」
+    #[test]
+    fn paging_covers_everything_once() {
+        let (_d, conn) = sample("list_paging");
+        let whole = all(&conn, &SearchFilter::default(), SearchOrder::Newest);
+        let mut got = Vec::new();
+        let mut page = Page::first(2);
+        let mut pages = 0;
+        loop {
+            let p = list(&conn, &SearchFilter::default(), SearchOrder::Newest, page).unwrap();
+            assert!(p.hits.len() <= 2);
+            got.extend(labels(&p));
+            pages += 1;
+            match p.next_offset {
+                Some(o) => page = Page { offset: o, limit: 2 },
+                None => break,
+            }
+        }
+        assert_eq!(got, whole);
+        assert_eq!(pages, 4, "8 条、每页 2 条");
+    }
+
+    // D5：时间相同时按来源路径，路径也相同时按行号；让后面的键给出相反的顺序
+    #[test]
+    fn ties_are_broken_by_natural_key() {
+        let dir = TempDir::new("list_ties");
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let x2 = add_session(&conn, "x2.jsonl", "claude_code", "/p");
+        add_turn(&conn, x2, 0, 1, Some(5000), "x2 第一行", true);
+        let x1 = add_session(&conn, "x1.jsonl", "claude_code", "/p");
+        add_turn(&conn, x1, 1, 9, Some(5000), "x1 第九行", true);
+        add_turn(&conn, x1, 0, 3, Some(5000), "x1 第三行", true);
+        sync(&mut conn);
+        let expect = ["x1.jsonl:turn:0", "x1.jsonl:turn:1", "x2.jsonl:turn:0"];
+        assert_eq!(all(&conn, &SearchFilter::default(), SearchOrder::Newest), expect);
+        assert_eq!(all(&conn, &SearchFilter::default(), SearchOrder::Oldest), expect);
+    }
+
+    // D5：同步之前的过期单元不出现
+    #[test]
+    fn stale_units_are_not_listed() {
+        let (_d, conn) = sample("list_stale");
+        conn.execute("DELETE FROM source_files WHERE path = 'b.jsonl'", []).unwrap();
+        conn.execute(
+            "UPDATE turns SET is_canonical = 0 WHERE idx = 1 AND session_id = (SELECT id FROM sessions WHERE source_path = 'a.jsonl')",
+            [],
+        )
+        .unwrap();
+        let everything = all(&conn, &SearchFilter::default(), SearchOrder::Newest);
+        assert_eq!(everything, ["a.jsonl:action:1:0", "a.jsonl:action:0:0", "a.jsonl:turn:0", "a.jsonl:action:0:1"],
+                   "目标已删除的、目标变成非有效份的（a 的第 1 轮）都不出现");
+    }
+
+    // D5、D6：结果字段与 list 的片段
+    #[test]
+    fn list_hits_carry_their_location_and_a_head_snippet() {
+        let (_d, conn) = sample("list_fields");
+        let f = SearchFilter { project_path: Some("/p/alpha".into()), kinds: UnitKinds::Actions, ..Default::default() };
+        let page = list(&conn, &f, SearchOrder::Oldest, Page::first(1)).unwrap();
+        assert_eq!(page.next_offset, Some(1));
+        let h = &page.hits[0];
+        assert_eq!(
+            (h.kind.as_str(), h.source.as_str(), h.session_id.as_str(), h.project_path.as_deref(), h.source_path.as_str()),
+            ("action", "claude_code", "sid-a.jsonl", Some("/p/alpha"), "a.jsonl")
+        );
+        assert_eq!((h.source_line, h.turn_index, h.action_index, h.tool_name.as_deref(), h.time_ms), (Some(3), 0, Some(1), Some("Bash"), Some(1000)));
+        assert_eq!(h.snippet, "Bash cargo test error[E0599]: no method", "换行换成空格");
+        let long = "字".repeat(200);
+        let dir = TempDir::new("list_long");
+        let mut c2 = schema::open(&dir.db()).unwrap();
+        let s = add_session(&c2, "l.jsonl", "claude_code", "/p");
+        add_turn(&c2, s, 0, 1, Some(1), &long, true);
+        sync(&mut c2);
+        let p = list(&c2, &SearchFilter::default(), SearchOrder::Newest, Page::first(1)).unwrap();
+        assert_eq!(p.hits[0].snippet, format!("{}…", "字".repeat(120)));
+    }
 
     fn q(text: &str) -> Query {
         parse_query(text).unwrap()
