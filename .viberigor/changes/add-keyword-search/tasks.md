@@ -86,7 +86,7 @@
     - 全量 `cargo test …` 通过，`integrity-check` 通过。
   - Depends on: 1.4
 
-- [ ] 2.2 索引里没有密钥原文
+- [x] 2.2 索引里没有密钥原文
   - Files: `src-tauri/src/store/ingest.rs`（测试模块）
   - Steps: 在 `secrets_never_reach_the_database_in_plain_text` 之后加检查：每个虚构密钥在 `search_unit_bodies` 里 `instr` 为 0，用 `search_fts MATCH` 按引号短语搜不到（少于 3 个字的不会出现，密钥都更长）。
   - Verify: `cargo test … secrets_never_reach` 通过；改坏复核：临时让 `write_session` 写入未遮蔽的参数，确认新检查失败，再恢复；全量 `cargo test …` 通过。

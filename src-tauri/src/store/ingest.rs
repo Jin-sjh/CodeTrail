@@ -1548,6 +1548,25 @@ mod tests {
         assert!(r.masked > 0);
         let all = [&s.token, &s.cmd_value, &s.out_value, &s.param_value, &s.env_value, &s.url_pass];
         let conn = Connection::open(dir.db()).unwrap();
+        // trace-search「搜密钥原文」：检索文本里没有，按引号短语也搜不到。
+        // 放在逐列检查之前：库文件字节对 trigram 索引没有证明力（词项按 3 字符切分、前缀压缩），要单独查。
+        let units: i64 = conn.query_row("SELECT COUNT(*) FROM search_units", [], |r| r.get(0)).unwrap();
+        assert!(units > 0, "这个会话应有检索单元");
+        for secret in all {
+            assert!(secret.chars().count() >= 3, "密钥都超过 3 个字，能走全文索引");
+            let in_body: i64 = conn
+                .query_row("SELECT COUNT(*) FROM search_unit_bodies WHERE instr(body, ?1) > 0", [secret], |r| r.get(0))
+                .unwrap();
+            assert_eq!(in_body, 0, "检索文本里有明文");
+            let hits: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?1",
+                    [format!("\"{}\"", secret)],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(hits, 0, "按密钥原文能搜到");
+        }
         // 每张表的每个 TEXT 列
         let tables: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
