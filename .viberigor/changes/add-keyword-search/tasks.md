@@ -12,7 +12,7 @@
 
 ## 1. 第 2 版与迁移（CP1）
 
-- [ ] 1.1 记录回归起点
+- [x] 1.1 记录回归起点
   - Files: `.viberigor/changes/add-keyword-search/verification.md`（按模板新建）
   - Steps: 改动前运行 `cargo clippy …`、`cargo test …`、`npm test`，把警告数和测试数记进 `verification.md`。
   - Verify: `verification.md` 里有三项基线数字，与 N2 收尾时记录的一致（195 通过 / 2 忽略、27 个前端测试、clippy 主代码 7 / 测试 23），不一致时写明差异的原因。
