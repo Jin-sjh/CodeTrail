@@ -137,6 +137,8 @@ CREATE TABLE search_units (
     kind TEXT NOT NULL CHECK (kind IN ('turn', 'action')),
     turn_id INTEGER UNIQUE,
     action_id INTEGER UNIQUE,
+    ident TEXT,
+    body_hash INTEGER,
     CHECK ((kind = 'turn' AND turn_id IS NOT NULL AND action_id IS NULL)
         OR (kind = 'action' AND action_id IS NOT NULL AND turn_id IS NULL))
 );

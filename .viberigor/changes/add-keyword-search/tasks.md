@@ -92,6 +92,12 @@
   - Verify: `cargo test … secrets_never_reach` 通过；改坏复核：临时让 `write_session` 写入未遮蔽的参数，确认新检查失败，再恢复；全量 `cargo test …` 通过。
   - Depends on: 2.1
 
+- [x] 2.3 复用内容没变的检索单元（3.4 冒烟后加入，在 CP3 里完成）
+  - Files: `src-tauri/src/store/schema.rs`（`SCHEMA_V2` 加 `ident`、`body_hash`）、`src-tauri/src/store/search_index.rs`、`src-tauri/src/store/ingest.rs`（测试）
+  - Steps: 按 design.md D3 的新步骤改 `refresh_with`：先建新单元并算哈希，按 `kind`、`ident`、`body_hash` 复用过期单元，再按剩下的过期单元数决定整体重建或逐个删除；`RefreshCounts` 加 `reused`；`assert_index_consistent` 加检查：每个单元的 `body_hash` 等于它当前检索文本的哈希。
+  - Verify: 新测试先失败后通过：没变的轮次和动作保留单元 id、变了的换新 id 且旧内容搜不到、`ident` 为空的不复用、复用后仍整体重建时全部单元都有索引行、采集中追加一轮后原单元 id 不变、有效份从复制换到原会话时复用；改坏复核：不比较哈希、不比较 `ident`；全量 `cargo test …` 通过。
+  - Depends on: 2.1
+
 ## 3. 查询与收尾（CP3）
 
 - [x] 3.1 查询词的切分与校验

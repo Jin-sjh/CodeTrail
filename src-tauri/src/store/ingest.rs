@@ -1092,6 +1092,29 @@ mod tests {
         v
     }
 
+    /// 有身份的单元的 id（没有记录标识的轮次每次重采都换新单元）。
+    fn unit_ids(db: &Path) -> std::collections::BTreeSet<i64> {
+        Connection::open(db)
+            .unwrap()
+            .prepare("SELECT id FROM search_units WHERE ident IS NOT NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn turn_unit_id(db: &Path, record_id: &str) -> i64 {
+        Connection::open(db)
+            .unwrap()
+            .query_row(
+                "SELECT u.id FROM search_units u JOIN turns t ON t.id = u.turn_id WHERE t.record_id = ?1",
+                [record_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
     fn phrase_hits(db: &Path, phrase: &str) -> i64 {
         Connection::open(db)
             .unwrap()
@@ -1107,6 +1130,7 @@ mod tests {
         ingest_files(&dir.db(), &files, NOW);
         index_is_consistent(&dir.db());
         assert!(count(&Connection::open(dir.db()).unwrap(), "search_units") > 0);
+        let first = unit_ids(&dir.db());
 
         let main = &files[0].path;
         let original = std::fs::read_to_string(main).unwrap();
@@ -1120,6 +1144,10 @@ mod tests {
         ingest_files(&dir.db(), &files, NOW + 1);
         index_is_consistent(&dir.db());
         assert_eq!(phrase_hits(&dir.db(), "追加的一个问题"), 1);
+        // trace-search「会话追加内容后再采集」：原来的单元都保留
+        let appended = unit_ids(&dir.db());
+        assert!(first.is_subset(&appended), "追加一轮后原来有身份的单元应都保留");
+        assert_eq!(appended.len(), first.len() + 1);
 
         // 去掉这一轮（文件变短、修改时间变化）再采集
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -1127,6 +1155,7 @@ mod tests {
         ingest_files(&dir.db(), &files, NOW + 2);
         index_is_consistent(&dir.db());
         assert_eq!(phrase_hits(&dir.db(), "追加的一个问题"), 0, "去掉的那一轮不应再搜到");
+        assert_eq!(unit_ids(&dir.db()), first, "去掉追加的一轮后剩下原来有身份的单元");
     }
 
     // trace-search「大量内容重新采集」：规则版本升级，全部文件重采
@@ -1136,11 +1165,14 @@ mod tests {
         let files = stage(&dir, &["sess-orig", "sess-resume", "sess-fork-c", "sess-pure"]);
         ingest_files(&dir.db(), &files, NOW);
         let before = unit_keys(&dir.db());
+        let before_ids = unit_ids(&dir.db());
         Connection::open(dir.db()).unwrap().execute("UPDATE source_files SET mask_version = mask_version - 1", []).unwrap();
         let r = ingest_files(&dir.db(), &files, NOW + 1);
         assert_eq!(r.files_processed, 4);
         index_is_consistent(&dir.db());
         assert_eq!(unit_keys(&dir.db()), before);
+        // 遮蔽结果没变，有身份的单元全部复用
+        assert_eq!(unit_ids(&dir.db()), before_ids);
     }
 
     // trace-search「没有变化时索引不变」
@@ -1241,12 +1273,15 @@ mod tests {
         assert_eq!(copy, 1);
         index_is_consistent(&dir.db());
         assert_eq!(unit_owners(&dir.db(), "u-o1"), vec!["sess-resume".to_string()]);
+        let unit_before = turn_unit_id(&dir.db(), "u-o1");
         ingest_files(&dir.db(), &files, NOW + 1);
         assert_eq!(turn_owner(&dir.db(), "u-o1"), "sess-orig");
         assert_eq!(action_owner(&dir.db(), "call-o2"), "sess-orig");
         // trace-search「有效份换了」：检索单元跟着有效份换到原会话下
         index_is_consistent(&dir.db());
         assert_eq!(unit_owners(&dir.db(), "u-o1"), vec!["sess-orig".to_string()]);
+        // 两份的检索文本相同，单元复用，只是改指到原会话的那份
+        assert_eq!(turn_unit_id(&dir.db(), "u-o1"), unit_before);
     }
 
     // 规格 trace-store「分叉改写了会话标识」
