@@ -103,7 +103,7 @@
   - Verify: `cargo test … --test mcp_pipe`：旧代握手加 `tools/list`；新代无握手的 `tools/list`；通知之后紧跟 `ping`；非法输入后继续服务；标准输出每行都是合法协议消息；输入结束退出码 0；未知参数退出码 2；总场景第 4 到 6 步：采集夹具、为项目 X 开启授权、经协议查 X 的近期活动和某文件的修改历史得到带来源、会话、时间的结果、对未授权的 Y 得到“未授权”、撤销 X 后立即“未授权”；含密钥的夹具读出无明文；库不存在时返回明确错误且该路径下仍没有文件；跑完五个工具各若干次后主库文件逐字节不变；应用持有写连接且 WAL 未并回时能读到已提交的内容，应用未运行且没有 `-wal` 时也能读。改坏复核：标准输出多打一行日志、`--db` 被忽略、读完不关连接，各一次，确认对应测试失败。全量 `cargo test …`。
   - Depends on: 3.4
 
-- [ ] 3.6 接入说明与架构文档
+- [x] 3.6 接入说明与架构文档
   - Files: `docs/mcp-setup.md`（新）、`.viberigor/artifacts/project/architecture/architecture.md`、`domain-model.md`
   - Steps:
     - 写接入说明前，重新对照 Claude Code 和 Cursor 的官方文档核一遍配置格式（`claude mcp add --transport stdio`、`.mcp.json`、`~/.cursor/mcp.json`、`.cursor/mcp.json`）和输出长度限制（Claude Code 的 10 000 token 警告和 `MAX_MCP_OUTPUT_TOKENS`），把核对日期和来源写进 `verification.md`。
