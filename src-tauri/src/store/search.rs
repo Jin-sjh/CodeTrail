@@ -63,7 +63,7 @@ impl Page {
         Page { offset: 0, limit }
     }
 
-    fn effective_limit(&self) -> u32 {
+    pub(in crate::store) fn effective_limit(&self) -> u32 {
         self.limit.clamp(1, MAX_PAGE)
     }
 }
@@ -168,7 +168,7 @@ pub(in crate::store) enum Scope {
 
 /// 授权条件：项目路径非空，并且在授权表里。没有项目路径（NULL）的会话不满足 `IN`，永远不出现。
 /// 作为第二道保险，不依赖调用方先检查过项目过滤。
-const AUTHORIZED_ONLY: &str = "s.project_path <> '' AND s.project_path IN (SELECT project_path FROM project_access)";
+pub(in crate::store) const AUTHORIZED_ONLY: &str = "s.project_path <> '' AND s.project_path IN (SELECT project_path FROM project_access)";
 
 pub(in crate::store) fn search_in(
     conn: &Connection,

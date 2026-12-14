@@ -12,7 +12,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
-use super::search::{list_in, search_in, Page, Scope, SearchFilter, SearchOrder, SearchPage};
+use super::search::{list_in, search_in, Page, Scope, SearchFilter, SearchOrder, SearchPage, AUTHORIZED_ONLY};
 use super::schema::DB_VERSION;
 use super::StoreError;
 
@@ -92,6 +92,111 @@ fn open_error(e: rusqlite::Error) -> StoreError {
     }
 }
 
+/// 一条文件触达：某个动作触达了查询的文件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileTouch {
+    pub source: String,
+    pub session_id: String,
+    pub project_path: Option<String>,
+    pub source_path: String,
+    pub source_line: Option<i64>,
+    pub turn_index: i64,
+    pub action_index: i64,
+    pub tool_name: String,
+    /// `read` 或 `write`；同一个动作对同一路径既读又写时取 `write`
+    pub access: String,
+    /// 动作是否出错；来源没有记录时为空
+    pub is_error: Option<bool>,
+    pub time_ms: Option<i64>,
+}
+
+/// 一页文件触达；`next_offset` 为空表示没有下一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileHistoryPage {
+    pub touches: Vec<FileTouch>,
+    pub next_offset: Option<u32>,
+}
+
+/// 某个项目里某个文件被触达的历史（N7 design D6）。
+///
+/// - 文件路径按库里存的原始字符串完全相等匹配，大小写、斜杠写法不同的是不同的文件（路径归一化是 N5 的事）。
+/// - 只看有效动作；`modified_only` 只要写入类触达，`include_failed` 为假时排除出错的动作。
+/// - 时间与检索一致：动作开始时间，缺失时用所在轮次的开始时间；从新到旧，相同时按来源路径、行号、位置。
+/// - 项目未授权（含不存在、空串）返回 `NotAuthorized`。授权检查和查询在同一个读事务里，
+///   查询的 SQL 里另有独立的授权条件，不依赖这一步检查。
+pub fn file_history(
+    conn: &Connection,
+    project: &str,
+    file: &str,
+    modified_only: bool,
+    include_failed: bool,
+    page: Page,
+) -> Result<FileHistoryPage, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    if !is_project_allowed(&tx, project)? {
+        return Err(StoreError::NotAuthorized);
+    }
+    file_history_rows(&tx, project, file, modified_only, include_failed, page)
+}
+
+/// 只含查询、不做授权检查的内层函数；SQL 自带授权条件（测试直接调用它，证明这一层独立挡住未授权项目）。
+pub(in crate::store) fn file_history_rows(
+    conn: &Connection,
+    project: &str,
+    file: &str,
+    modified_only: bool,
+    include_failed: bool,
+    page: Page,
+) -> Result<FileHistoryPage, StoreError> {
+    // 一个动作对同一路径可能有多条触达：EXISTS 保证一个动作只出一行，触达类型有写取写
+    let sql = format!(
+        "SELECT s.source, s.source_session_id, s.project_path, s.source_path, a.source_line, t.idx, a.idx, a.tool_name,
+                (SELECT CASE WHEN MAX(f.access = 'write') = 1 THEN 'write' ELSE 'read' END
+                   FROM file_touches f WHERE f.action_id = a.id AND f.path = ?1),
+                a.is_error,
+                coalesce(a.started_at_ms, t.started_at_ms) AS time
+           FROM actions a
+           JOIN turns t ON t.id = a.turn_id
+           JOIN sessions s ON s.id = t.session_id
+          WHERE a.is_canonical = 1
+            AND {authorized}
+            AND s.project_path = ?2
+            AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path = ?1 {write})
+            {failed}
+          ORDER BY time DESC NULLS LAST, s.source_path, a.source_line, t.idx, a.idx, a.id
+          LIMIT ?3 OFFSET ?4",
+        authorized = AUTHORIZED_ONLY,
+        write = if modified_only { "AND f.access = 'write'" } else { "" },
+        failed = if include_failed { "" } else { "AND coalesce(a.is_error, 0) = 0" },
+    );
+    let limit = page.effective_limit();
+    let mut touches: Vec<FileTouch> = conn
+        .prepare(&sql)?
+        .query_map(rusqlite::params![file, project, i64::from(limit) + 1, i64::from(page.offset)], |r| {
+            Ok(FileTouch {
+                source: r.get(0)?,
+                session_id: r.get(1)?,
+                project_path: r.get(2)?,
+                source_path: r.get(3)?,
+                source_line: r.get(4)?,
+                turn_index: r.get(5)?,
+                action_index: r.get(6)?,
+                tool_name: r.get(7)?,
+                access: r.get(8)?,
+                is_error: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+                time_ms: r.get(10)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let next_offset = if touches.len() > limit as usize {
+        touches.truncate(limit as usize);
+        Some(page.offset + limit)
+    } else {
+        None
+    };
+    Ok(FileHistoryPage { touches, next_offset })
+}
+
 /// 授权后的关键词检索（design D4）：只返回已授权项目的轮次和动作。参数、结果与 `store::search::search` 相同，
 /// 唯一的差别：`Relevance` 按 `Newest` 处理。bm25 相关度用的是全库词频，未授权内容会改变已授权结果的相对顺序
 /// （安全审查 F3 复现过），所以授权层不提供相关度排序。
@@ -126,6 +231,178 @@ mod tests {
     use crate::store::grants::set_project_access;
     use crate::store::schema;
     use crate::store::test_util::{add_session_row, TempDir};
+
+    // ── file_history（N7 任务 2.2）──
+
+    mod fh {
+        use super::*;
+        use crate::store::search::tests::{add_action, add_session, add_turn, sync};
+
+        /// 项目 alpha（已授权）：同一文件 `src/a.rs` 两个写入（t=1100、t=3100）、一个读取（t=2100）、
+        /// 一个出错的写入（t=4100）、一个没有开始时间的写入（取轮次时间 5000）；
+        /// 项目 beta（已授权）和 gamma（未授权）各有一个触达同一路径的写入；
+        /// 另有没有项目路径的会话和一份非有效份的复制，也触达同一路径。
+        pub fn fixture(name: &str) -> (TempDir, Connection) {
+            let dir = TempDir::new(name);
+            let mut conn = schema::open(&dir.db()).unwrap();
+            let a = add_session(&conn, "a.jsonl", "claude_code", "/p/alpha");
+            let t0 = add_turn(&conn, a, 0, 1, Some(1000), "q0", true);
+            add_action(&conn, t0, 0, 2, Some(1100), "Edit", "{}", "ok", &["src/a.rs"]);
+            add_action(&conn, t0, 1, 3, Some(2100), "Read", "{}", "ok", &["src/a.rs"]);
+            conn.execute("UPDATE file_touches SET access = 'read' WHERE action_id = (SELECT id FROM actions WHERE tool_name = 'Read')", []).unwrap();
+            let t1 = add_turn(&conn, a, 1, 4, Some(3000), "q1", true);
+            add_action(&conn, t1, 0, 5, Some(3100), "Write", "{}", "ok", &["src/a.rs"]);
+            let bad = add_action(&conn, t1, 1, 6, Some(4100), "Edit", "{}", "boom", &["src/a.rs"]);
+            conn.execute("UPDATE actions SET is_error = 1 WHERE id = ?1", [bad]).unwrap();
+            let t2 = add_turn(&conn, a, 2, 7, Some(5000), "q2", true);
+            add_action(&conn, t2, 0, 8, None, "MultiEdit", "{}", "ok", &["src/a.rs"]);
+            add_action(&conn, t2, 1, 9, Some(5200), "Edit", "{}", "ok", &["src/other.rs"]);
+            let b = add_session(&conn, "b.jsonl", "codex", "/p/beta");
+            let bt = add_turn(&conn, b, 0, 1, Some(2500), "bq", true);
+            add_action(&conn, bt, 0, 2, Some(2600), "Edit", "{}", "ok", &["src/a.rs"]);
+            let g = add_session(&conn, "g.jsonl", "claude_code", "/p/gamma");
+            let gt = add_turn(&conn, g, 0, 1, Some(2700), "gq", true);
+            add_action(&conn, gt, 0, 2, Some(2800), "Edit", "{}", "ok", &["src/a.rs"]);
+            conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'n.jsonl', 'ok', 0)", []).unwrap();
+            let fid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+                 VALUES (?1, 'claude_code', 'sid-n', NULL, '[]', '[]', '[]', 'complete', 1, 'n.jsonl')",
+                [fid],
+            )
+            .unwrap();
+            let n = conn.last_insert_rowid();
+            let nt = add_turn(&conn, n, 0, 1, Some(2900), "nq", true);
+            add_action(&conn, nt, 0, 2, Some(2950), "Edit", "{}", "ok", &["src/a.rs"]);
+            let c = add_session(&conn, "c.jsonl", "claude_code", "/p/alpha");
+            let ct = add_turn(&conn, c, 0, 1, Some(1000), "q0", false);
+            let copy = add_action(&conn, ct, 0, 2, Some(1100), "Edit", "{}", "ok", &["src/a.rs"]);
+            conn.execute("UPDATE actions SET is_canonical = 0, is_copy = 1 WHERE id = ?1", [copy]).unwrap();
+            sync(&mut conn);
+            set_project_access(&mut conn, "/p/alpha", true, 1).unwrap();
+            set_project_access(&mut conn, "/p/beta", true, 1).unwrap();
+            (dir, conn)
+        }
+
+        pub fn tools(page: &FileHistoryPage) -> Vec<String> {
+            page.touches.iter().map(|t| format!("{}:{}", t.tool_name, t.access)).collect()
+        }
+    }
+
+    #[test]
+    fn file_history_defaults_to_successful_writes_newest_first() {
+        let (_d, conn) = fh::fixture("fh_default");
+        let page = file_history(&conn, "/p/alpha", "src/a.rs", true, false, Page::first(20)).unwrap();
+        // 5000（MultiEdit，没有动作时间，取轮次时间）、3100（Write）、1100（Edit）；读取和出错的不在
+        assert_eq!(fh::tools(&page), ["MultiEdit:write", "Write:write", "Edit:write"]);
+        assert_eq!(page.touches[0].time_ms, Some(5000), "动作开始时间缺失时用轮次的");
+        assert_eq!(page.touches[1].time_ms, Some(3100));
+        assert_eq!(page.next_offset, None);
+    }
+
+    #[test]
+    fn file_history_can_include_reads_and_failed_actions_with_flags() {
+        let (_d, conn) = fh::fixture("fh_include");
+        let all = file_history(&conn, "/p/alpha", "src/a.rs", false, true, Page::first(20)).unwrap();
+        assert_eq!(fh::tools(&all), ["MultiEdit:write", "Edit:write", "Write:write", "Read:read", "Edit:write"]);
+        let failed: Vec<_> = all.touches.iter().filter(|t| t.is_error == Some(true)).collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!((failed[0].time_ms, failed[0].tool_name.as_str()), (Some(4100), "Edit"));
+
+        let reads_ok = file_history(&conn, "/p/alpha", "src/a.rs", false, false, Page::first(20)).unwrap();
+        assert_eq!(fh::tools(&reads_ok), ["MultiEdit:write", "Write:write", "Read:read", "Edit:write"], "不含出错的");
+        let writes_failed = file_history(&conn, "/p/alpha", "src/a.rs", true, true, Page::first(20)).unwrap();
+        assert_eq!(fh::tools(&writes_failed), ["MultiEdit:write", "Edit:write", "Write:write", "Edit:write"], "含出错的、不含读取");
+    }
+
+    #[test]
+    fn file_history_returns_source_information() {
+        let (_d, conn) = fh::fixture("fh_info");
+        let page = file_history(&conn, "/p/alpha", "src/a.rs", true, false, Page::first(20)).unwrap();
+        let t = &page.touches[1];
+        assert_eq!(
+            (t.source.as_str(), t.session_id.as_str(), t.project_path.as_deref(), t.source_path.as_str()),
+            ("claude_code", "sid-a.jsonl", Some("/p/alpha"), "a.jsonl")
+        );
+        assert_eq!((t.source_line, t.turn_index, t.action_index), (Some(5), 1, 0));
+    }
+
+    #[test]
+    fn file_history_only_covers_the_requested_project() {
+        let (_d, conn) = fh::fixture("fh_project");
+        let beta = file_history(&conn, "/p/beta", "src/a.rs", true, false, Page::first(20)).unwrap();
+        assert_eq!(beta.touches.len(), 1);
+        assert_eq!(beta.touches[0].project_path.as_deref(), Some("/p/beta"));
+        let alpha = file_history(&conn, "/p/alpha", "src/a.rs", true, false, Page::first(20)).unwrap();
+        assert!(alpha.touches.iter().all(|t| t.project_path.as_deref() == Some("/p/alpha")));
+    }
+
+    #[test]
+    fn file_history_unauthorized_unknown_and_empty_projects_give_the_same_error() {
+        let (_d, mut conn) = fh::fixture("fh_unauth");
+        for project in ["/p/gamma", "/p/unknown", ""] {
+            let r = file_history(&conn, project, "src/a.rs", true, false, Page::first(5));
+            assert!(matches!(r, Err(StoreError::NotAuthorized)), "{project:?}: {:?}", r.map(|_| ()));
+        }
+        set_project_access(&mut conn, "/p/gamma", true, 2).unwrap();
+        let page = file_history(&conn, "/p/gamma", "src/a.rs", true, false, Page::first(5)).unwrap();
+        assert_eq!(page.touches.len(), 1, "授权后同一查询看得到");
+        set_project_access(&mut conn, "/p/gamma", false, 3).unwrap();
+        assert!(matches!(file_history(&conn, "/p/gamma", "src/a.rs", true, false, Page::first(5)), Err(StoreError::NotAuthorized)), "撤销后立即不可见");
+    }
+
+    #[test]
+    fn file_history_matches_the_stored_path_exactly() {
+        let (_d, conn) = fh::fixture("fh_exact");
+        for file in ["SRC/A.RS", "src\\a.rs", "./src/a.rs", "src/a.rs ", ""] {
+            let page = file_history(&conn, "/p/alpha", file, false, true, Page::first(5)).unwrap();
+            assert!(page.touches.is_empty(), "{file:?} 应当没有命中");
+        }
+    }
+
+    #[test]
+    fn file_history_skips_copies_and_sessions_without_a_project() {
+        let (_d, conn) = fh::fixture("fh_noise");
+        let all = file_history(&conn, "/p/alpha", "src/a.rs", false, true, Page::first(50)).unwrap();
+        assert_eq!(all.touches.len(), 5, "复制来的动作不出现");
+        assert!(all.touches.iter().all(|t| t.source_path != "c.jsonl" && t.source_path != "n.jsonl"));
+    }
+
+    #[test]
+    fn file_history_paging_reads_the_same_rows_as_one_request() {
+        let (_d, conn) = fh::fixture("fh_paging");
+        let whole = file_history(&conn, "/p/alpha", "src/a.rs", false, true, Page::first(50)).unwrap();
+        let mut joined = Vec::new();
+        let mut offset = 0;
+        loop {
+            let p = file_history(&conn, "/p/alpha", "src/a.rs", false, true, Page { offset, limit: 2 }).unwrap();
+            assert!(p.touches.len() <= 2);
+            joined.extend(p.touches);
+            match p.next_offset {
+                Some(n) => offset = n,
+                None => break,
+            }
+        }
+        assert_eq!(joined, whole.touches);
+        assert_eq!(whole.touches.len(), 5);
+    }
+
+    #[test]
+    fn file_history_leaves_the_connection_able_to_read_after_the_transaction() {
+        let (_d, conn) = fh::fixture("fh_tx");
+        let _ = file_history(&conn, "/p/alpha", "src/a.rs", true, false, Page::first(5)).unwrap();
+        assert!(is_project_allowed(&conn, "/p/alpha").unwrap());
+    }
+
+    #[test]
+    fn file_history_query_has_its_own_authorization_condition() {
+        // 绕过上层的授权检查，直接执行查询：未授权项目的名字也不会返回任何行。
+        let (_d, conn) = fh::fixture("fh_inner");
+        let page = file_history_rows(&conn, "/p/gamma", "src/a.rs", false, true, Page::first(5)).unwrap();
+        assert!(page.touches.is_empty());
+        let ok = file_history_rows(&conn, "/p/alpha", "src/a.rs", false, true, Page::first(5)).unwrap();
+        assert_eq!(ok.touches.len(), 5, "同一函数对已授权项目有行，说明上一条断言不是空转");
+    }
 
     // ── open_readonly（N7 任务 2.1）──
 

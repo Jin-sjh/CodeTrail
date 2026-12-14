@@ -49,7 +49,7 @@
   - Verify: `cargo test … store::access`：不存在的路径返回 `NoDatabase` 且该路径下仍没有文件；`.bak` 存在（库在、库不在两种）返回 `RebuildPending`，库里带一个已撤销的授权时也不返回内容；0 字节文件返回 `NotATraceDatabase` 且文件不变；第 2 版库返回 `UnsupportedVersion` 且库不变；`.rebuild` 存在时能正常打开；正常库能查授权表和内容表；在返回的连接上写入失败；打开前后主库文件逐字节一致。改坏复核：去掉 `.bak` 判断、去掉版本判断、去掉 `query_only` 和只读标志、`NoDatabase` 时顺手创建文件，各一次，确认对应测试失败。全量 `cargo test …`。
   - Depends on: 1.3
 
-- [ ] 2.2 文件触达历史
+- [x] 2.2 文件触达历史
   - Files: `src-tauri/src/store/access.rs`、`src-tauri/src/store/search.rs`（如需把时间口径和授权条件设为 `pub(in crate::store)` 复用）
   - Steps:
     - 先写失败的测试，再实现 `access::file_history(conn, project, file, modified_only, include_failed, page)`：同一个读事务里先查项目授权（未授权、不存在、空串 → `NotAuthorized`），再查；SQL 里带 `AUTHORIZED_ONLY`；`file_touches` 连有效动作、轮次、会话；`modified_only` → `access = 'write'`；`include_failed` 为假 → 排除 `is_error = 1`；时间是 `coalesce(动作开始时间, 轮次开始时间)`，从新到旧，相同时按来源路径、行号；返回 `access`、`is_error` 和 `SearchHit` 里已有的来源信息；分页。
