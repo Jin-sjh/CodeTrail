@@ -2080,6 +2080,8 @@ fn with_trace_db<T>(
     f: impl FnOnce(&mut rusqlite::Connection) -> Result<T, store::StoreError>,
 ) -> Result<T, String> {
     let _held = swap_lock.lock().unwrap_or_else(|e| e.into_inner());
+    // 上次重建被中断时先恢复：库文件不在就直接打开会建出空库，备份里的授权随之丢失
+    store::ingest::recover_swap(db).map_err(trace_store_error)?;
     let mut conn = store::schema::open(db).map_err(trace_store_error)?;
     f(&mut conn).map_err(trace_store_error)
 }
@@ -2271,6 +2273,24 @@ mod project_access_tests {
         drop(held);
         t.join().unwrap().unwrap();
         assert!(list_trace_projects_core(&db, &lock).unwrap().iter().any(|p| p.project_path == "/p/a" && p.mcp_allowed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 审查 F2：库文件不在、只剩重建留下的备份时，命令先恢复备份，不建出空库、不丢授权
+    #[test]
+    fn commands_restore_an_interrupted_rebuild_before_opening_the_database() {
+        let (dir, db) = temp_db("interrupted");
+        let lock = Mutex::new(());
+        set_project_mcp_access_core(&db, &lock, "/p/a", true, 1).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let from = dir.join(format!("{}{}", store::DB_FILE_NAME, suffix));
+            if from.exists() {
+                std::fs::rename(&from, dir.join(format!("{}.bak{}", store::DB_FILE_NAME, suffix))).unwrap();
+            }
+        }
+        assert!(!db.exists());
+        let list = list_trace_projects_core(&db, &lock).unwrap();
+        assert!(list.iter().any(|p| p.project_path == "/p/a" && p.mcp_allowed), "备份里的授权应保留: {:?}", list);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -18,6 +18,12 @@ use crate::trace::model::{ParseStatus, SourceKind, TraceSession};
 /// 遍历没有出错时，把库里有、这次没列出的文件标记为“来源已不存在”，内容保留。
 pub fn ingest_root(db_path: &Path, root: &Path, now_ms: i64) -> IngestReport {
     let mut report = IngestReport { started_at_ms: now_ms, ..Default::default() };
+    // 上次重建在换库之后、对账之前被中断时，先对账再采集（审查 F1）
+    if let Err(e) = recover_swap(db_path) {
+        report.error = Some(e.to_string());
+        report.finished_at_ms = now_ms.max(super::now_ms());
+        return report;
+    }
     if let Err(e) = std::fs::read_dir(root) {
         report.error = Some(format!("无法读取会话目录: {}", e));
         report.finished_at_ms = now_ms.max(super::now_ms());
@@ -71,7 +77,7 @@ pub(crate) fn rebuild_inner(
     swap_lock: &Mutex<()>,
     hook: &dyn Fn(RebuildStep),
 ) -> Result<IngestReport, StoreError> {
-    restore_interrupted_swap(db_path)?;
+    recover_swap(db_path)?;
     if db_path.exists() {
         let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > schema::DB_VERSION {
@@ -173,6 +179,18 @@ fn reconcile_grants(db_path: &Path, bak: &Path) -> Result<(), StoreError> {
     if !bak.exists() {
         return Ok(()); // 原来没有库，也就没有授权
     }
+    let result = reconcile_grants_inner(db_path, bak);
+    if result.is_err() {
+        // 对账本身出错（打不开新库、事务失败）：尽力清空新库的授权，偏向关闭；备份保留，下次打开时再对账（审查 F7）
+        if let Ok(conn) = Connection::open(db_path) {
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+            let _ = conn.execute("DELETE FROM project_access", []);
+        }
+    }
+    result
+}
+
+fn reconcile_grants_inner(db_path: &Path, bak: &Path) -> Result<(), StoreError> {
     let fail = |e: StoreError| StoreError::Io(format!("重建已完成，但无法核对授权，请到设置里检查各项目的授权: {}", e));
     let mut conn = Connection::open(db_path).map_err(|e| fail(e.into()))?;
     conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| fail(e.into()))?;
@@ -201,6 +219,21 @@ fn roll_back(moved: &[(std::path::PathBuf, std::path::PathBuf)]) -> String {
     } else {
         "；原来的库没能改回原名，留在同目录的 trace.db.bak，下次采集时会自动恢复".to_string()
     }
+}
+
+/// 恢复上次被中断的重建（审查 F1、F2）：
+/// - 库文件不在而备份在：换库在两次改名之间被中断，把备份改回来；
+/// - 库文件和备份都在：新库已换入、还没对账就被中断，补做对账（新库里不在备份里的授权删除），再删备份。
+///   不补做的话，换库前后被别处撤销的授权会留在新库里、一直有效。
+/// 打开库的入口（采集、重建、管理授权的命令）都先调用它：库文件不在时直接打开会建出空库，授权随之丢失。
+pub(crate) fn recover_swap(db_path: &Path) -> Result<(), StoreError> {
+    restore_interrupted_swap(db_path)?;
+    let bak = with_suffix(db_path, ".bak");
+    if db_path.exists() && bak.exists() {
+        reconcile_grants(db_path, &bak)?;
+        remove_db_files(&bak);
+    }
+    Ok(())
 }
 
 /// 换库在两次改名之间被中断时（进程被结束、断电），原来的库只剩在 `.bak` 里。
@@ -1977,6 +2010,51 @@ mod tests {
         let mut expected: Vec<String> = paths.iter().filter(|p| **p != revoked).cloned().collect();
         expected.sort();
         assert_eq!(after, expected);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 F1：新库换入之后、对账之前进程被中断。之后任何一次采集（或重建、命令）先补做对账，被撤销的授权不会复活
+    #[test]
+    fn a_crash_between_the_swap_and_the_reconcile_is_repaired_on_the_next_open() {
+        let dir = TempDir::new("rebuild_crash_after_swap");
+        let (root, paths) = ingest_and_grant(&dir);
+        let revoked = paths[0].clone();
+        let db = dir.db();
+        let hook = |step: RebuildStep| match step {
+            RebuildStep::GrantsRead => {
+                Connection::open(&db).unwrap().execute("DELETE FROM project_access WHERE project_path = ?1", [&revoked]).unwrap();
+            }
+            RebuildStep::Swapped => panic!("模拟进程在换库之后被结束"),
+        };
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook);
+        }));
+        assert!(crashed.is_err());
+        // 崩溃后的状态：新库里还有已被撤销的授权，旧库留在备份里
+        assert!(grant_rows(&dir.db()).iter().any(|(p, _)| *p == revoked));
+        assert!(dir.0.join("trace.db.bak").exists());
+        // 之后第一次采集就补做对账
+        let r = ingest_root(&dir.db(), &root, NOW + 2);
+        assert_eq!(r.error, None);
+        assert!(!grant_rows(&dir.db()).iter().any(|(p, _)| *p == revoked), "已撤销的授权不应复活");
+        assert_eq!(grant_rows(&dir.db()).len(), paths.len() - 1);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 F2：重建在两次改名之间被中断（库只剩备份）。恢复之后授权仍在，不会被建出的空库顶掉
+    #[test]
+    fn recovery_restores_the_backup_with_its_grants_instead_of_creating_an_empty_database() {
+        let dir = TempDir::new("recover_backup");
+        let (_root, paths) = ingest_and_grant(&dir);
+        for suffix in ["", "-wal", "-shm"] {
+            let from = dir.0.join(format!("trace.db{}", suffix));
+            if from.exists() {
+                std::fs::rename(&from, dir.0.join(format!("trace.db.bak{}", suffix))).unwrap();
+            }
+        }
+        assert!(!dir.db().exists());
+        recover_swap(&dir.db()).unwrap();
+        assert_eq!(grant_rows(&dir.db()).len(), paths.len());
         assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
     }
 
