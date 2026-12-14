@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use super::format::{decode_cursor, encode_cursor, fingerprint, fit_page, format_time, parse_time, truncate, Cursor, DEFAULT_LIMIT, FIELD_CHARS, MAX_LIMIT, MAX_RESPONSE_CHARS, SHORT_CHARS};
+use super::format::{decode_cursor, encode_cursor, fingerprint, fit_page, format_time, json_chars, parse_time, truncate, truncate_prefix, Cursor, DEFAULT_LIMIT, FIELD_CHARS, MAX_ACTIONS, MAX_LIMIT, MAX_RESPONSE_CHARS, SHORT_CHARS};
 use super::protocol::ToolHost;
-use crate::store::access::{self, Page, SearchFilter, SearchHit, SearchOrder, UnitKinds};
+use crate::store::access::{self, Capped, Page, ReadCaps, SearchFilter, SearchHit, SearchOrder, TurnRead, UnitKinds};
 use crate::store::StoreError;
 
 /// 已知的来源。
@@ -120,6 +120,8 @@ impl Tools {
             "list_projects" => self.list_projects(args),
             "project_activity" => self.activity(args, false),
             "search" => self.activity(args, true),
+            "file_history" => self.file_history(args),
+            "read_session" => self.read_session(args),
             _ => Err(ToolError("这个工具还没有实现".to_string())),
         }
     }
@@ -151,7 +153,7 @@ impl Tools {
                 "truncated": cut,
             })
         };
-        Ok(page_payload("projects", &window, more_after, fp, offset, render))
+        Ok(page_payload("projects", &window, more_after, fp, offset, RESPONSE_OVERHEAD, render))
     }
 
     /// `project_activity`（`search == false`）和 `search` 共用：一个按时间、一个按关键词，条目形状相同。
@@ -189,7 +191,95 @@ impl Tools {
             }
             .map_err(store_error)?
         };
-        Ok(page_payload("items", &result.hits, result.next_offset.is_some(), fp, offset, hit_item))
+        Ok(page_payload("items", &result.hits, result.next_offset.is_some(), fp, offset, RESPONSE_OVERHEAD, hit_item))
+    }
+
+    fn file_history(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let params = Params::new(args, &["project", "file", "modified_only", "include_failed", "limit", "cursor"])?;
+        let project = params.required_str("project")?;
+        let file = params.required_str("file")?;
+        let modified_only = params.optional_bool("modified_only")?.unwrap_or(true);
+        let include_failed = params.optional_bool("include_failed")?.unwrap_or(false);
+        let limit = params.limit()?;
+        let fp = fingerprint("file_history", &params.normalized());
+        let offset = params.cursor(fp)?.map_or(0, |c| c.offset);
+        let page = Page { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit };
+        let result = {
+            let conn = self.open()?;
+            access::file_history(&conn, &project, &file, modified_only, include_failed, page).map_err(store_error)?
+        };
+        let render = |t: &access::FileTouch, level: u32| {
+            let (path, cut_path) = truncate(&t.source_path, SHORT_CHARS >> level);
+            let (session, cut_session) = truncate(&t.session_id, SHORT_CHARS >> level);
+            let (tool, cut_tool) = truncate(&t.tool_name, SHORT_CHARS >> level);
+            json!({
+                "source": t.source,
+                "session_id": session,
+                "source_path": path,
+                "source_line": t.source_line,
+                "turn_index": t.turn_index,
+                "action_index": t.action_index,
+                "tool_name": tool,
+                "access": t.access,
+                "is_error": t.is_error,
+                "time": t.time_ms.map(format_time),
+                "time_ms": t.time_ms,
+                "truncated": cut_path || cut_session || cut_tool,
+            })
+        };
+        let mut payload = page_payload("touches", &result.touches, result.next_offset.is_some(), fp, offset, RESPONSE_OVERHEAD, render);
+        if offset == 0 && result.touches.is_empty() {
+            payload["note"] = json!("没有命中。文件路径按库里存的原样精确匹配（大小写、斜杠方向、相对还是绝对写法都要一致）；可以先用 project_activity 的 kinds=actions 看库里存的写法。");
+        }
+        Ok(payload)
+    }
+
+    fn read_session(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let params = Params::new(args, &["source", "session_id", "source_path", "limit", "cursor"])?;
+        let source = params.source()?.ok_or_else(|| ToolError("缺少参数 source".to_string()))?;
+        let session_id = params.required_str("session_id")?;
+        let arg_path = params.optional_str("source_path")?;
+        let limit = params.limit()?;
+        let fp = fingerprint("read_session", &params.normalized());
+        let cursor = params.cursor(fp)?;
+        let from_turn = cursor.as_ref().map_or(0, |c| c.offset);
+        // 翻页时用第一页解析出的来源文件，同标识的第二个文件之后才出现也不会变成歧义
+        let source_path = cursor.and_then(|c| c.extra).or(arg_path);
+        let caps = ReadCaps { field_chars: FIELD_CHARS, short_chars: SHORT_CHARS, max_actions: MAX_ACTIONS };
+        let read = {
+            let conn = self.open()?;
+            access::read_session(&conn, &source, &session_id, source_path.as_deref(), from_turn, limit, caps).map_err(store_error)?
+        };
+        let session = &read.session;
+        let (title, cut_title) = match &session.title {
+            Some(t) => {
+                let (text, cut) = capped(t, SHORT_CHARS);
+                (Some(text), cut)
+            }
+            None => (None, false),
+        };
+        let header = json!({
+            "source": session.source,
+            "session_id": session.session_id,
+            "project_path": session.project_path,
+            "title": title,
+            "title_truncated": cut_title,
+            "started_at": session.started_at_ms.map(format_time),
+            "started_at_ms": session.started_at_ms,
+            "ended_at": session.ended_at_ms.map(format_time),
+            "ended_at_ms": session.ended_at_ms,
+        });
+        // 页外的部分：会话头、来源文件、游标（十六进制，长度翻倍）
+        let overhead = RESPONSE_OVERHEAD + json_chars(&header) + 3 * read.source_path.chars().count() + 100;
+        let render = |t: &TurnRead, level: u32| render_turn(t, level);
+        let placed = fit_page(&read.turns, overhead, MAX_RESPONSE_CHARS, render);
+        let consumed = placed.len();
+        let next = if consumed < read.turns.len() { Some(read.turns[consumed].turn_index) } else { read.next_turn };
+        let mut payload = json!({ "session": header, "source_path": read.source_path, "turns": placed });
+        if let Some(n) = next {
+            payload["next_cursor"] = json!(encode_cursor(fp, n, Some(&read.source_path)));
+        }
+        Ok(payload)
     }
 }
 
@@ -214,8 +304,8 @@ fn hit_item(h: &SearchHit, level: u32) -> Value {
 }
 
 /// 一页的响应体：按预算放条目，放不下的留给下一页，`next_cursor` 按实际放进去的条数推进。
-fn page_payload<T>(key: &str, items: &[T], more_after: bool, fp: u64, offset: i64, render: impl Fn(&T, u32) -> Value) -> Value {
-    let placed = fit_page(items, RESPONSE_OVERHEAD, MAX_RESPONSE_CHARS, render);
+fn page_payload<T>(key: &str, items: &[T], more_after: bool, fp: u64, offset: i64, overhead: usize, render: impl Fn(&T, u32) -> Value) -> Value {
+    let placed = fit_page(items, overhead, MAX_RESPONSE_CHARS, render);
     let consumed = placed.len();
     let mut payload = json!({ key: placed });
     if consumed < items.len() || more_after {
@@ -224,11 +314,65 @@ fn page_payload<T>(key: &str, items: &[T], more_after: bool, fp: u64, offset: i6
     payload
 }
 
+/// 截断后的文本按 `max` 字符给出：SQL 里已按字段上限截过，这里按收缩级数再缩短，并带上原文长度的提示。
+fn capped(c: &Capped, max: usize) -> (String, bool) {
+    truncate_prefix(&c.text, c.chars, max)
+}
+
+fn render_turn(t: &TurnRead, level: u32) -> Value {
+    let field = FIELD_CHARS >> level;
+    let short = SHORT_CHARS >> level;
+    let mut cut = false;
+    let mut text = |c: &Option<Capped>, max: usize| -> Option<String> {
+        c.as_ref().map(|c| {
+            let (s, was) = capped(c, max);
+            cut |= was;
+            s
+        })
+    };
+    let user_text = text(&t.user_text, field);
+    let assistant_text = text(&t.assistant_text, field);
+    let actions: Vec<Value> = t
+        .actions
+        .iter()
+        .map(|a| {
+            let tool_name = text(&Some(a.tool_name.clone()), short);
+            let input = text(&Some(a.input.clone()), field);
+            let output = text(&a.output, field);
+            let files: Vec<Option<String>> = a.files.iter().map(|f| text(&Some(f.clone()), short)).collect();
+            json!({
+                "action_index": a.action_index,
+                "tool_name": tool_name,
+                "input": input,
+                "output": output,
+                "files": files,
+                "is_error": a.is_error,
+                "time": a.time_ms.map(format_time),
+                "time_ms": a.time_ms,
+            })
+        })
+        .collect();
+    json!({
+        "turn_index": t.turn_index,
+        "source_line": t.source_line,
+        "time": t.time_ms.map(format_time),
+        "time_ms": t.time_ms,
+        "user_text": user_text,
+        "assistant_text": assistant_text,
+        "actions": actions,
+        "actions_omitted": t.actions_omitted,
+        "truncated": cut,
+    })
+}
+
 /// 响应里条目以外的部分（键名、`next_cursor`）预留的字符数。
 const RESPONSE_OVERHEAD: usize = 400;
 
 fn store_error(e: StoreError) -> ToolError {
-    ToolError(e.to_string())
+    match e {
+        StoreError::AmbiguousSession => ToolError("这个会话标识对应不止一个会话，请用参数 source_path 给出来源文件路径（project_activity、search 的条目里都带 source_path）".to_string()),
+        other => ToolError(other.to_string()),
+    }
 }
 
 /// 参数校验：未声明的参数、缺失、类型不对一律报错（不静默忽略）。
@@ -257,6 +401,14 @@ impl<'a> Params<'a> {
             None => Ok(None),
             Some(Value::String(s)) => Ok(Some(s.clone())),
             Some(_) => Err(ToolError(format!("参数 {key} 必须是字符串"))),
+        }
+    }
+
+    fn optional_bool(&self, key: &str) -> Result<Option<bool>, ToolError> {
+        match self.map.get(key) {
+            None => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(ToolError(format!("参数 {key} 必须是 true 或 false"))),
         }
     }
 

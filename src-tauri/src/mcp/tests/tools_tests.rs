@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::fixture::{self, ALPHA, BETA, DAY, EMPTY, HOUR};
+use super::fixture::{self, ALPHA, BETA, BIG, DAY, DUP_X, DUP_Y, EMPTY, HOUR};
 use crate::mcp::format::MAX_RESPONSE_CHARS;
 use crate::mcp::protocol::ToolHost;
 use crate::mcp::tools::Tools;
@@ -292,4 +292,265 @@ fn the_database_file_is_byte_for_byte_unchanged_after_many_calls() {
         err(&tools, "project_activity", json!({ "project": BETA }));
     }
     assert_eq!(std::fs::read(&db).unwrap(), before);
+}
+
+fn touches(v: &Value) -> Vec<(String, i64, String)> {
+    v["touches"].as_array().unwrap().iter().map(|t| (t["session_id"].as_str().unwrap().to_string(), t["time_ms"].as_i64().unwrap(), t["access"].as_str().unwrap().to_string())).collect()
+}
+
+#[test]
+fn file_history_defaults_to_successful_writes_newest_first_with_provenance() {
+    let (_d, _db, tools) = setup("tl_fh");
+    let v = ok(&tools, "file_history", json!({ "project": ALPHA, "file": "src/a.rs" }));
+    assert_eq!(touches(&v), [("a1".to_string(), DAY + 4 * HOUR + 1000, "write".to_string()), ("a1".to_string(), DAY + 1000, "write".to_string())]);
+    for t in v["touches"].as_array().unwrap() {
+        for key in ["source", "session_id", "source_path", "turn_index", "action_index", "tool_name", "time", "time_ms", "source_line"] {
+            assert!(!t[key].is_null(), "{key} 缺失: {t}");
+        }
+        assert_eq!(t["source_path"], json!("a1.jsonl"));
+    }
+    assert!(v.get("note").is_none(), "有命中时不带说明");
+}
+
+#[test]
+fn file_history_flags_widen_the_result_independently() {
+    let (_d, _db, tools) = setup("tl_fh_flags");
+    let count = |args: Value| ok(&tools, "file_history", args)["touches"].as_array().unwrap().len();
+    assert_eq!(count(json!({ "project": ALPHA, "file": "src/a.rs", "modified_only": false })), 3, "多一条读取");
+    assert_eq!(count(json!({ "project": ALPHA, "file": "src/a.rs", "include_failed": true })), 3, "多一条出错的写入");
+    assert_eq!(count(json!({ "project": ALPHA, "file": "src/a.rs", "modified_only": false, "include_failed": true })), 4);
+    let v = ok(&tools, "file_history", json!({ "project": ALPHA, "file": "src/a.rs", "modified_only": false, "include_failed": true }));
+    let kinds: Vec<(&str, bool)> = v["touches"].as_array().unwrap().iter().map(|t| (t["access"].as_str().unwrap(), t["is_error"] == json!(true))).collect();
+    assert!(kinds.contains(&("read", false)) && kinds.contains(&("write", true)));
+}
+
+#[test]
+fn file_history_without_a_hit_explains_exact_matching() {
+    let (_d, _db, tools) = setup("tl_fh_miss");
+    for file in ["SRC/A.RS", "./src/a.rs", "src\\a.rs", "src/missing.rs"] {
+        let v = ok(&tools, "file_history", json!({ "project": ALPHA, "file": file }));
+        assert!(v["touches"].as_array().unwrap().is_empty());
+        assert!(v["note"].as_str().unwrap().contains("原样精确匹配"), "{v}");
+    }
+}
+
+#[test]
+fn file_history_of_unauthorized_or_unknown_projects_gives_one_error() {
+    let (_d, _db, tools) = setup("tl_fh_auth");
+    let first = err(&tools, "file_history", json!({ "project": BETA, "file": "src/a.rs" }));
+    for project in ["/p/nowhere", "", "n1"] {
+        assert_eq!(err(&tools, "file_history", json!({ "project": project, "file": "src/a.rs" })), first);
+    }
+    assert!(!first.contains("/p/") && !first.contains("src/a.rs"));
+}
+
+#[test]
+fn file_history_checks_its_arguments() {
+    let (_d, _db, tools) = setup("tl_fh_args");
+    assert!(err(&tools, "file_history", json!({ "project": ALPHA })).contains("file"));
+    assert!(err(&tools, "file_history", json!({ "file": "src/a.rs" })).contains("project"));
+    assert!(err(&tools, "file_history", json!({ "project": ALPHA, "file": "x", "modified_only": "yes" })).contains("modified_only"));
+    assert!(err(&tools, "file_history", json!({ "project": ALPHA, "file": "x", "include_failed": 1 })).contains("include_failed"));
+    assert!(err(&tools, "file_history", json!({ "project": ALPHA, "file": "x", "path": "y" })).contains("path"));
+}
+
+#[test]
+fn file_history_pages_without_repeats_and_rejects_foreign_cursors() {
+    let (_d, _db, tools) = setup("tl_fh_page");
+    let args = json!({ "project": ALPHA, "file": "src/a.rs", "modified_only": false, "include_failed": true, "limit": 1 });
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    for round in 0.. {
+        assert!(round < 20, "游标没有推进");
+        let mut a = args.clone();
+        if let Some(c) = &cursor {
+            a["cursor"] = json!(c);
+        }
+        let v = ok(&tools, "file_history", a);
+        seen.extend(touches(&v));
+        match v["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 4);
+    let first = ok(&tools, "file_history", args.clone());
+    let c = first["next_cursor"].as_str().unwrap();
+    let other = err(&tools, "file_history", json!({ "project": ALPHA, "file": "src/b.rs", "cursor": c }));
+    assert!(other.contains("cursor"), "{other}");
+    let across = err(&tools, "read_session", json!({ "source": "claude_code", "session_id": "a1", "cursor": c }));
+    assert!(across.contains("cursor"), "{across}");
+}
+
+fn read_all(tools: &Tools, args: Value, limit: u32) -> Vec<Value> {
+    let mut turns = Vec::new();
+    let mut cursor: Option<String> = None;
+    for round in 0.. {
+        assert!(round < 60, "游标没有推进");
+        let mut a = args.clone();
+        a["limit"] = json!(limit);
+        if let Some(c) = &cursor {
+            a["cursor"] = json!(c);
+        }
+        let v = ok(tools, "read_session", a);
+        turns.extend(v["turns"].as_array().unwrap().iter().cloned());
+        match v["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    turns
+}
+
+#[test]
+fn read_session_reads_every_valid_turn_with_a_whitelisted_header() {
+    let (_d, db, tools) = setup("tl_rs");
+    fixture::writable(&db).execute("UPDATE sessions SET git_branch = 'secret-branch', parent_session_id = 'p-secret' WHERE source_session_id = 'a1'", []).unwrap();
+    let v = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": "a1" }));
+    let keys: std::collections::BTreeSet<&str> = v["session"].as_object().unwrap().keys().map(String::as_str).collect();
+    let allowed: std::collections::BTreeSet<&str> = ["source", "session_id", "project_path", "title", "title_truncated", "started_at", "started_at_ms", "ended_at", "ended_at_ms"].into_iter().collect();
+    assert!(keys.is_subset(&allowed), "多出字段: {keys:?}");
+    assert!(!v.to_string().contains("secret-branch") && !v.to_string().contains("p-secret"));
+    assert_eq!(v["session"]["session_id"], json!("a1"));
+    assert_eq!(v["source_path"], json!("a1.jsonl"));
+    let idx: Vec<i64> = v["turns"].as_array().unwrap().iter().map(|t| t["turn_index"].as_i64().unwrap()).collect();
+    assert_eq!(idx, [0, 1, 2]);
+    let second = &v["turns"][1];
+    assert_eq!(second["user_text"], json!("alpha 第二轮 needle"));
+    assert_eq!(second["actions"].as_array().unwrap().len(), 2);
+    assert_eq!(second["actions_omitted"], json!(0));
+    assert_eq!(second["actions"][0]["tool_name"], json!("Read"));
+    assert!(v.get("next_cursor").is_none());
+    // 一次一个轮次读完，等于一次读完
+    let paged = read_all(&tools, json!({ "source": "claude_code", "session_id": "a1" }), 1);
+    assert_eq!(paged, v["turns"].as_array().unwrap().clone());
+}
+
+#[test]
+fn read_session_shows_eight_actions_per_turn_and_counts_the_rest() {
+    let (_d, db, tools) = setup("tl_rs_actions");
+    fixture::add_big(&db);
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "h1" }), 1);
+    assert_eq!(turns[0]["actions"].as_array().unwrap().len(), 8);
+    assert_eq!(turns[0]["actions_omitted"], json!(42));
+}
+
+#[test]
+fn read_session_pages_a_long_session_within_the_budget_without_repeats_or_gaps() {
+    let (_d, db, tools) = setup("tl_rs_long");
+    fixture::add_big(&db);
+    let first = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": "h1", "limit": 20 }));
+    assert!(first["next_cursor"].is_string(), "14 个轮次放不进一页");
+    for limit in [20, 5, 1] {
+        let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "h1" }), limit);
+        let idx: Vec<i64> = turns.iter().map(|t| t["turn_index"].as_i64().unwrap()).collect();
+        assert_eq!(idx, (0..14).collect::<Vec<i64>>(), "limit {limit}");
+    }
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "h1" }), 20);
+    let t13 = turns.iter().find(|t| t["turn_index"] == json!(13)).unwrap();
+    assert_eq!(t13["truncated"], json!(true), "转义密集的内容被缩短");
+}
+
+#[test]
+fn read_session_marks_truncated_fields() {
+    let (_d, db, tools) = setup("tl_rs_trunc");
+    fixture::add_big(&db);
+    let v = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": "h1", "limit": 1 }));
+    assert_eq!(v["turns"][0]["truncated"], json!(false));
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "h1" }), 1);
+    let t1 = &turns[1];
+    assert_eq!(t1["truncated"], json!(false), "1 400 字符不到上限");
+    fixture::writable(&db).execute("UPDATE turns SET user_text = ?1 WHERE source_line = 101", ["z".repeat(3000)]).unwrap();
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "h1" }), 1);
+    assert_eq!(turns[1]["truncated"], json!(true));
+    assert!(turns[1]["user_text"].as_str().unwrap().contains("原文共 3000 字符"));
+}
+
+#[test]
+fn read_session_with_a_repeated_id_needs_the_source_path_and_the_cursor_keeps_it() {
+    let (_d, db, tools) = setup("tl_rs_dup");
+    fixture::add_big(&db);
+    let e = err(&tools, "read_session", json!({ "source": "claude_code", "session_id": "d1" }));
+    assert!(e.contains("source_path"), "{e}");
+    let x = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": "d1", "source_path": DUP_X }));
+    assert_eq!(x["turns"][0]["user_text"], json!("dup x"));
+    let y = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": "d1", "source_path": DUP_Y }));
+    assert_eq!(y["turns"][0]["user_text"], json!("dup y"));
+    assert!(err(&tools, "read_session", json!({ "source": "claude_code", "session_id": "d1", "source_path": "nope.jsonl" })).contains("授权"));
+}
+
+#[test]
+fn read_session_cursor_keeps_the_first_pages_source_path_when_a_second_file_appears() {
+    let (_d, db, tools) = setup("tl_rs_cursor_path");
+    fixture::add_big(&db);
+    let args = json!({ "source": "claude_code", "session_id": "h1", "limit": 3 });
+    let first = ok(&tools, "read_session", args.clone());
+    let cursor = first["next_cursor"].as_str().unwrap().to_string();
+    {
+        let conn = fixture::writable(&db);
+        conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'h1-later.jsonl', 'ok', 0)", []).unwrap();
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+             VALUES (?1, 'claude_code', 'h1', ?2, '[]', '[]', '[]', 'complete', 1, 'h1-later.jsonl')",
+            rusqlite::params![fid, BIG],
+        )
+        .unwrap();
+    }
+    let mut a = args.clone();
+    a["cursor"] = json!(cursor);
+    let second = ok(&tools, "read_session", a);
+    assert_eq!(second["source_path"], json!("h1.jsonl"));
+    assert_eq!(second["turns"][0]["turn_index"], json!(first["turns"].as_array().unwrap().len()));
+    // 没有游标的新查询才会碰到歧义
+    assert!(err(&tools, "read_session", args).contains("source_path"));
+}
+
+#[test]
+fn read_session_of_unauthorized_unknown_or_projectless_sessions_gives_one_error() {
+    let (_d, _db, tools) = setup("tl_rs_auth");
+    let first = err(&tools, "read_session", json!({ "source": "claude_code", "session_id": "b1" }));
+    for (source, id) in [("claude_code", "nope"), ("claude_code", "n1"), ("cursor", "b1"), ("claude_code", "")] {
+        assert_eq!(err(&tools, "read_session", json!({ "source": source, "session_id": id })), first);
+    }
+    assert!(!first.contains("b1") && !first.contains("/p/"));
+}
+
+#[test]
+fn read_session_checks_its_arguments() {
+    let (_d, _db, tools) = setup("tl_rs_args");
+    assert!(err(&tools, "read_session", json!({ "session_id": "a1" })).contains("source"));
+    assert!(err(&tools, "read_session", json!({ "source": "claude_code" })).contains("session_id"));
+    assert!(err(&tools, "read_session", json!({ "source": "vim", "session_id": "a1" })).contains("source"));
+    assert!(err(&tools, "read_session", json!({ "source": "claude_code", "session_id": "a1", "project": ALPHA })).contains("project"));
+    assert!(err(&tools, "read_session", json!({ "source": "claude_code", "session_id": "a1", "limit": 0 })).contains("limit"));
+}
+
+#[test]
+fn read_session_shrinks_short_fields_when_one_turn_is_too_big_for_a_page() {
+    let (_d, db, tools) = setup("tl_rs_files");
+    fixture::add_big(&db);
+    fixture::add_edge(&db);
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "f1" }), 1);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["truncated"], json!(true));
+}
+
+#[test]
+fn read_session_pages_over_turn_numbers_that_are_not_consecutive() {
+    let (_d, db, tools) = setup("tl_rs_gap");
+    fixture::add_big(&db);
+    fixture::add_edge(&db);
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "g1" }), 20);
+    let idx: Vec<i64> = turns.iter().map(|t| t["turn_index"].as_i64().unwrap()).collect();
+    assert_eq!(idx, [0, 5, 9, 10, 11]);
+}
+
+#[test]
+fn read_session_leaves_room_for_a_long_session_header() {
+    let (_d, db, tools) = setup("tl_rs_header");
+    fixture::add_big(&db);
+    fixture::add_edge(&db);
+    let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "l1" }), 20);
+    assert_eq!(turns.len(), 4);
 }

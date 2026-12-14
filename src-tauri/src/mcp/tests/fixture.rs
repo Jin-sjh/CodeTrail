@@ -61,3 +61,68 @@ pub fn build(name: &str) -> (TempDir, std::path::PathBuf) {
 pub fn writable(db: &std::path::Path) -> Connection {
     Connection::open(db).unwrap()
 }
+
+pub const BIG: &str = "/p/big";
+
+/// 在 `build` 的库上再加项目 big（已授权）：会话 h1 有 14 个轮次——轮次 0 有 50 个动作，轮次 1 到 12 各有
+/// 1 400 字符的文本，轮次 13 的文本和动作输出里全是需要转义的字符；会话标识都是 d1 的两个来源文件（`DUP_X`、`DUP_Y`）。
+pub const DUP_X: &str = "d1-x.jsonl";
+pub const DUP_Y: &str = "d1-y.jsonl";
+
+pub fn add_big(db: &std::path::Path) {
+    let mut conn = writable(db);
+    let h1 = add_session(&conn, "h1.jsonl", "claude_code", BIG);
+    conn.execute("UPDATE sessions SET source_session_id = 'h1', started_at_ms = ?2 WHERE id = ?1", rusqlite::params![h1, DAY]).unwrap();
+    let t0 = add_turn(&conn, h1, 0, 1, Some(DAY), "大轮次", true);
+    for i in 0..50 {
+        add_action(&conn, t0, i, 2 + i, Some(DAY + i), "Bash", r#"{"command":"echo"}"#, "ok", &[]);
+    }
+    for i in 1..=12 {
+        let t = add_turn(&conn, h1, i, 100 + i, Some(DAY + i * 1000), &format!("轮次{i} {}", "x".repeat(1400)), true);
+        conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t, "y".repeat(1400)]).unwrap();
+    }
+    let dense = "\"\\\n".repeat(500);
+    let t13 = add_turn(&conn, h1, 13, 200, Some(DAY + 13_000), &dense, true);
+    conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t13, dense]).unwrap();
+    for i in 0..3 {
+        add_action(&conn, t13, i, 201 + i, Some(DAY + 13_000 + i), "Bash", &dense, &dense, &[]);
+    }
+    for (path, text) in [(DUP_X, "dup x"), (DUP_Y, "dup y")] {
+        let d = add_session(&conn, path, "claude_code", BIG);
+        conn.execute("UPDATE sessions SET source_session_id = 'd1' WHERE id = ?1", [d]).unwrap();
+        add_turn(&conn, d, 0, 1, Some(DAY), text, true);
+    }
+    sync(&mut conn);
+    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [BIG]).unwrap();
+}
+
+/// 边界会话（都在已授权项目里）：f1 有一个动作触达 20 个各 600 字符的文件；g1 的轮次序号不连续（0、5、9、10、11），
+/// 每个轮次约 2 900 字符；l1 的项目路径有 2 000 字符。
+pub fn long_project() -> String {
+    format!("/p/{}", "L".repeat(2000))
+}
+
+pub fn add_edge(db: &std::path::Path) {
+    let mut conn = writable(db);
+    let f1 = add_session(&conn, "f1.jsonl", "claude_code", BIG);
+    conn.execute("UPDATE sessions SET source_session_id = 'f1' WHERE id = ?1", [f1]).unwrap();
+    let ft = add_turn(&conn, f1, 0, 1, Some(DAY), "很多文件", true);
+    let files: Vec<String> = (0..20).map(|i| format!("{i:02}{}", "f".repeat(598))).collect();
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    add_action(&conn, ft, 0, 2, Some(DAY), &"T".repeat(600), "{}", "ok", &refs);
+    let g1 = add_session(&conn, "g1.jsonl", "claude_code", BIG);
+    conn.execute("UPDATE sessions SET source_session_id = 'g1' WHERE id = ?1", [g1]).unwrap();
+    for idx in [0, 5, 9, 10, 11] {
+        let t = add_turn(&conn, g1, idx, 10 + idx, Some(DAY + idx), &format!("g{idx} {}", "x".repeat(1400)), true);
+        conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t, "y".repeat(1400)]).unwrap();
+    }
+    let long = long_project();
+    let l1 = add_session(&conn, "l1.jsonl", "claude_code", &long);
+    conn.execute("UPDATE sessions SET source_session_id = 'l1' WHERE id = ?1", [l1]).unwrap();
+    for idx in 0..4 {
+        let t = add_turn(&conn, l1, idx, 1 + idx, Some(DAY + idx), &format!("l{idx} {}", "x".repeat(1400)), true);
+        conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t, "y".repeat(1400)]).unwrap();
+    }
+    sync(&mut conn);
+    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [&long]).unwrap();
+}
