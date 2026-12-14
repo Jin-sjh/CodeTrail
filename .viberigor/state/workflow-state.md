@@ -7,13 +7,13 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 12（v2 N7：add-mcp-server）
 - 分支：main（PR #1 至 #8 全部已合并；远端 main 在 83167be）
-- 当前阶段与步骤：v2 N7 阶段 1 完成：proposal.md 已确认并提交（L3，11 条验收条件）；下一步阶段 2 技术设计与独立设计评审
+- 当前阶段与步骤：v2 N7 阶段 3：设计与规格已确认并提交，tasks.md 已写（41c7e04），等用户确认后进入阶段 4，从任务 1.1 开始
 - 当前需求及其目录：`.viberigor/changes/add-mcp-server/`（需求来源 v2 的 N7；上一个任务 N6 已归档到 `.viberigor/changes/archive/2026-12-14-add-project-access-control/`）
 - 本任务起点提交与最近一次提交：起点 0323e25；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：阶段 2：查 crate 拆分与 tauri build 的影响、MCP 协议与 Claude Code/Cursor 配置，写 design.md 和增量规格，做独立设计评审
+- 下一动作：用户确认 tasks.md 后进入阶段 4，从任务 1.1 开始
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -297,3 +297,5 @@
 | 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
 |---|---|---|---|---|---|---|
 | S12-1 | 1 需求与分级 | 保存原文、列缺口、定级、proposal.md；用户确认 | vr-spec-propose | 已完成 | 用户 2026-12-14 选定：同一个包拆 lib 加第二个二进制、手写最小 stdio JSON-RPC、文件历史先按原始路径精确匹配；proposal.md 已提交 | 用户确认 |
+| S12-2 | 2 技术设计 | design.md、delta specs、独立设计评审；用户确认 | vr-spec-propose | 已完成 | design.md、specs/mcp-server、specs/project-access（64 个场景自检通过）；独立设计评审无 C 级问题，W1–W13、S1–S10 已逐条处理；设计时发现 MCP 有新旧两代协议，改为两代都支持 | 用户 2026-12-14 确认 |
+| S12-3 | 3 任务拆解 | tasks.md；用户确认 | vr-spec-propose | 进行中 | tasks.md 1.1–3.6 共 12 个任务，三个检查点；已提交 41c7e04 | 等用户确认 |
