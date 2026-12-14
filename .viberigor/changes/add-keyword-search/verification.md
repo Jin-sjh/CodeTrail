@@ -144,7 +144,7 @@
 | 步骤 | 状态 | 链接或说明 |
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/trace-search/spec.md`（6 条需求、21 个场景）；`.viberigor/specs/trace-store/spec.md` 修改 2 条需求（版本与迁移、重建），新增 2 个场景，现为 10 条需求、33 个场景；与规格变更一致 |
-| 推送 | 待用户同意 | |
+| 推送 | 已完成（2026-12-14，用户同意） | 分支 `feat/keyword-search`，推到提交 `e741019`；推送前在这个提交上运行 lint、前端测试、build、cargo check、cargo test 全部通过 |
 | PR | 待用户开 | 描述见 `pr-description.md` |
 | CI | 待推送后 | |
 | 合并 | 待用户 | |
