@@ -7,3 +7,5 @@ pub mod security;
 pub mod trace;
 // 本地 Trace 库（N2）
 pub mod store;
+// MCP 程序的协议与工具（N7）
+pub mod mcp;

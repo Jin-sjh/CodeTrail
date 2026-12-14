@@ -31,7 +31,7 @@
   - No test needed: 纯重构，不改行为，既有测试就是验证。
   - Depends on: 1.1
 
-- [ ] 1.3 `mcp` 模块骨架与源码白名单测试
+- [x] 1.3 `mcp` 模块骨架与源码白名单测试
   - Files: `src-tauri/src/lib.rs`（加 `pub mod mcp;`）、`src-tauri/src/mcp/mod.rs`、`src-tauri/src/mcp/guard.rs`（纯函数 `violations(source) -> Vec<String>`，只用于测试）
   - Steps:
     - 先写失败的测试：对一批内联的源码字符串断言 `violations` 的结果——`store::grants`、`store::search`、`store::schema`、`store::ingest`、`use code_trail::store::*`、别名导入、`rusqlite::Connection::open`、`open_with_flags`、`execute`、`execute_batch`、`include!` 都会被报出；`store::access`、`store::{DB_FILE_NAME, default_db_dir, StoreError}`、类型名 `Connection` 不报。
