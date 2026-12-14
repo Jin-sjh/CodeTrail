@@ -7,13 +7,13 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 11（v2 N6：add-project-access-control）
 - 分支：main（PR #1 至 #7 全部已合并；远端 main 在 93a1af9）
-- 当前阶段与步骤：v2 N6 阶段 1：proposal.md 已提交，用户 2026-12-14 已确认；下一步阶段 2（design.md、规格变更 project-access 与 trace-store、工程评审）（用户要求开始 N7，核对后 N7 依赖的 N5、N6 都没做，用户选择先做 N6）
+- 当前阶段与步骤：v2 N6 阶段 3：设计与规格已提交（e230944），tasks.md 已写，等用户确认（用户要求开始 N7，核对后 N7 依赖的 N5、N6 都没做，用户选择先做 N6）
 - 当前需求及其目录：`.viberigor/changes/add-project-access-control/`（需求来源 v2 的 N6；上一个任务 N5b 已归档到 `.viberigor/changes/archive/2026-12-14-add-keyword-search/`）
 - 本任务起点提交与最近一次提交：起点 0323e25；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户同意后进入阶段 2（design.md、规格变更 trace-search 与 trace-store、工程评审）
+- 下一动作：用户确认 tasks.md 后进入阶段 4，从任务 1.1 开始
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -279,3 +279,5 @@
 | 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
 |---|---|---|---|---|---|---|
 | S11-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`（与前几个任务同一版）。缺口与冲突：N6 第 1、4 条已在 N2 做到（入库遮蔽、采集只读，已核对非测试代码只改库文件自己）；需求文档没说删除并重建会丢掉授权（重建换一个新库），写进提案为必须保留；“未授权”与“不存在”的区别、未归属会话是否可见、授权的键（N5 未做）文档没写，按偏向安全的假设写进提案。用户 2026-12-14 确认：先做 N6 再做 N7；范围为库函数加两个 Tauri 命令，不做界面。等级 L3 | 用户 2026-12-14 确认范围、验收条件和五条假设；下一步阶段 2 |
+| S11-2 | 2 技术设计 | design.md、delta specs、独立工程评审；用户确认 | vr-spec-propose | 已完成 | 评审 3 个 C、7 个 W 全部处理：`grants`/`access` 拆分、N5b 查询函数收窄可见性、立即事务与迁移复查、换库锁与重建后对账、对 N7 的连接约束；已提交 e230944 | 用户 2026-12-14 确认设计与提案修订 |
+| S11-3 | 3 任务拆解 | tasks.md；用户确认 | vr-spec-propose | 进行中 | 已写 tasks.md（1.1–3.3，CP1/CP2/CP3），等用户确认 | |
