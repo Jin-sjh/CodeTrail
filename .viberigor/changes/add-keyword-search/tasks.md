@@ -155,7 +155,7 @@
     - 运行后临时目录已删除。
   - Depends on: 3.3
 
-- [ ] 3.5 文档与规则
+- [x] 3.5 文档与规则
   - Files: `.viberigor/artifacts/project/architecture/trace-schema.md`、`.viberigor/artifacts/project/architecture/domain-model.md`、`.viberigor/artifacts/project/architecture/architecture.md`、`.viberigor/rules/project.md`、`.viberigor/rules/scopes/tauri-backend.md`
   - Steps:
     - `trace-schema.md` 的“本地库”一节：第 2 版的三个对象、检索文本的组成、单元 id 的稳定性（重新采集换新 id、降级后从 1 重新分配）、迁移、降级 SQL 与它对 sqlite3 版本的要求、查询约定（只读有效份、过滤按原始字符串完全匹配、短词的大小写局限、翻页期间库更新不做保证）。
