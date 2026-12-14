@@ -66,7 +66,7 @@
 
 ## I-006 本地 Trace 库：同时运行两个应用实例时，采集互斥不跨进程
 
-- 状态：待提交
+- 状态：待提交（2026-12-12、2026-12-14 两次交付时用户都决定暂缓）
 - 严重程度：低
 - 发现于：2026-12-12，add-local-trace-store（N2），阶段 5 独立审查，提交 87bef97
 - 位置：`src-tauri/src/store/mod.rs` 的 `IngestState`（进程内的 `AtomicBool`）；`src-tauri/src/main.rs` 没有注册 single-instance 插件
@@ -78,7 +78,7 @@
 
 ## I-007 本地 Trace 库：启动采集意外中止时，设置页看不到失败
 
-- 状态：待提交
+- 状态：待提交（2026-12-12、2026-12-14 两次交付时用户都决定暂缓）
 - 严重程度：低
 - 发现于：2026-12-12，add-local-trace-store（N2），阶段 5 独立审查，提交 87bef97
 - 位置：`src-tauri/src/main.rs` 的 `start_startup_ingest`；`src-tauri/src/store/mod.rs` 的 `run_ingest`

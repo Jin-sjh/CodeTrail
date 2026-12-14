@@ -145,10 +145,10 @@
 |---|---|---|
 | 正式规格已同步 | 已完成 | 新建 `.viberigor/specs/trace-search/spec.md`（6 条需求、21 个场景）；`.viberigor/specs/trace-store/spec.md` 修改 2 条需求（版本与迁移、重建），新增 2 个场景，现为 10 条需求、33 个场景；与规格变更一致 |
 | 推送 | 已完成（2026-12-14，用户同意） | 分支 `feat/keyword-search`，推到提交 `e741019`；推送前在这个提交上运行 lint、前端测试、build、cargo check、cargo test 全部通过 |
-| PR | 待用户开 | 描述见 `pr-description.md` |
-| CI | 待推送后 | |
-| 合并 | 待用户 | |
+| PR | 已开（用户开） | https://github.com/Jin-sjh/CodeTrail/pull/7 ，描述用 `pr-description.md` |
+| CI | 通过 | PR #7（提交 `e741019`，https://github.com/Jin-sjh/CodeTrail/actions/runs/49190732688 ）与合并后 main 上的运行（提交 `93a1af9`，https://github.com/Jin-sjh/CodeTrail/actions/runs/49190784143 ）的 Windows、macOS、Ubuntu 全部 success。PR 在 CI 跑完之前就合并了，结果事后补查；公开接口只能看到各任务成败 |
+| 合并 | 已完成（用户合并） | 2026-12-14 01:18 UTC 合并进 `main`，合并提交 `93a1af9` |
 | 发布 | 不适用 | 本项目没有发布流程 |
 | 发布后验证 | 不适用 | 同上 |
 
-本任务记下的范围外问题：无。审查里接受的几项（短词只对 ASCII 不分大小写、多进程同时迁移、只读打开方式）写在“审查”表和 design Compatibility，属于本需求的已知限制和 N7 的工作，没有记进问题清单。
+本任务记下的范围外问题：无。N2 留下的 I-006、I-007 仍是“待提交”，用户 2026-12-14 决定继续暂缓。审查里接受的几项（短词只对 ASCII 不分大小写、多进程同时迁移、只读打开方式）写在“审查”表和 design Compatibility，属于本需求的已知限制和 N7 的工作，没有记进问题清单。
