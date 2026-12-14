@@ -40,7 +40,7 @@ v2 起，新功能放在 `main.rs` 之外的子模块里，不依赖 Tauri，测
 | 模块 | 职责 | 对外提供 |
 |---|---|---|
 | `trace/`（`model.rs`、`time.rs`、`claude_code.rs`） | 统一 Trace 模型；Claude Code 会话文件的发现与解析（N1、N3） | `TraceSession` 等类型、`discover_session_files_with_errors`、`parse_session_file` |
-| `store/`（`mod.rs`、`schema.rs`、`ingest.rs`、`mask.rs`） | 本地 Trace 库：建库与版本、按文件增量采集、跨文件有效份、入库遮蔽、删除并重建、采集状态（N2）。表结构见 [trace-schema.md](trace-schema.md) | `ingest_root`、`rebuild`、`run_ingest`、`IngestState` |
+| `store/`（`mod.rs`、`schema.rs`、`ingest.rs`、`mask.rs`、`search_index.rs`、`search.rs`） | 本地 Trace 库：建库、版本与迁移、按文件增量采集、跨文件有效份、入库遮蔽、删除并重建、采集状态（N2）；检索单元与全文索引的同步（`search_index`）、结构化查询与关键词检索（`search`，N5b，暂无命令，留给 N7、N8）。表结构与查询约定见 [trace-schema.md](trace-schema.md) | `ingest_root`、`rebuild`、`run_ingest`、`IngestState`、`search::search`、`search::list` |
 
 `main.rs` 里与库有关的只有 `trace_db_path`（经 Tauri 取 `app_local_data_dir`）、三个命令和启动时的后台采集。
 

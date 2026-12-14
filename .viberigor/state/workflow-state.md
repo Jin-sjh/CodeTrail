@@ -5,20 +5,20 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 9 已关闭；下一个任务回到阶段 1）
-- 分支：main（PR #1 至 #6 全部已合并；PR #6 合并提交 2ee621f；本地 main 之后的阶段 6、7 记录提交待用户同意推送）
-- 当前阶段与步骤：v2 N2 已完成并归档
-- 当前需求及其目录：无；N2 已归档到 `.viberigor/changes/archive/2026-12-12-add-local-trace-store/`
-- 本任务起点提交与最近一次提交：起点 f7d653b，阶段 4 起点 9d4d1db；最近一次见 `git log`
+- 活跃执行段：执行段 10（v2 N5b：add-keyword-search）
+- 分支：main（PR #1 至 #6 全部已合并；远端 main 在 20b17fe）
+- 当前阶段与步骤：v2 N5b 阶段 4，任务起点提交 3b1af80；CP1 已确认；CP2 已确认；3.1–3.3 已完成；3.4 冒烟后回到设计加入 2.3（复用没变的检索单元，已完成），3.4 已完成（重跑后复用生效），CP3 已确认；阶段 5 已确认；阶段 6 进行中：正式规格已同步、变更说明与 PR 描述已写，规则测试数待用户审阅，推送待用户同意
+- 当前需求及其目录：`.viberigor/changes/add-keyword-search/`（需求来源 v2 的 N5b）
+- 本任务起点提交与最近一次提交：起点 20b17fe；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户决定是否推送本地的阶段 6、7 记录提交；下一个需求（v2 的后续项）从阶段 1 开始
+- 下一动作：用户同意后进入阶段 2（design.md、规格变更 trace-search 与 trace-store、工程评审）
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
 - 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上可启动（I-004 已于 2026-12-11 修复）；本会话没有操作原生窗口的工具，窗口内操作需用户手动验证
-- 最后更新时间：2026-12-12
+- 最后更新时间：2026-12-13
 
 ## 执行段 2
 
@@ -251,3 +251,19 @@
 - 已交付范围与证据：`.viberigor/`（README、manifest、流程正文、Engine、6 份模板、规则正文、2 份目录规则、本记录）、`CLAUDE.md` 受管区块、`.claude/rules/` 两个加载入口。
 - 剩余事项：前置阶段 1–3 未执行；`cargo check` 尚未实际运行；目录规则的自动加载待在会话里实测。
 - 下次从哪里开始：用户提出后从前置阶段 1（代码库扫描）开始。
+
+## 执行段 10
+
+- 类型：任务（v2 N5b 检索：add-keyword-search），等级 L3
+- 开始时间：2026-12-13；起点提交 20b17fe
+- 结束时间：待定
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S10-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`（与 N2 同一版）；N5b 紧接 N2 是 2026-12-11 已定；2026-12-13 追问 4 项：L3（文档预估 L2，与定级标准冲突）、只做库函数、短查询退回子串匹配、同意真实数据冒烟；核实 bundled SQLite 3.45 已开 FTS5，不需新依赖 | 用户 2026-12-13 确认 |
+| S10-2 | 2 方案 | design.md、trace-search 与 trace-store 规格变更、工程评审；用户确认 | vr-spec-propose、vr-source-driven-development、独立评审子 agent | 已完成 | FTS5 官方文档核对 + bundled SQLite 3.45.0 实测（scratch crate、虚构数据）：trigram 中文/路径/函数名命中、少于 3 字返回空、contentless_delete 按 rowid 删、snippet 为 NULL、json_tree 可用；本机库只读统计（只看数字）：有效份文本约 86 MiB；索引体积在临时库实测 A 全部行 +267 / B 有效份 +186 / C 去读文件输出 +158 MiB，用户选 B；design.md D1–D8；规格变更：新增 trace-search 6 条需求，修改 trace-store 2 条需求（原有场景全保留）；提案 Impact 与验收 2 同步修改；工程评审 0 C、6 W、4 S 全部采纳：W1 FTS5 逐行删除慢经复核属实（release 11k 单元 20.9 s，三种表都慢），D1 去掉外键与触发器、D3 集中删除并按比例整体重建；2026-12-13 用户确认 | 阶段 3 |
+| S10-3 | 3 规格与任务 | tasks.md；门禁逐项检查；用户确认 | vr-spec-propose、任务拆解 | 已完成 | 规格变更已在阶段 2 写完并确认；tasks.md 12 个任务：CP1 = 1.1–1.4（基线、第 2 版新库与降级 SQL、检索文本与同步、原地迁移），CP2 = 2.1–2.2（采集与重建接入同步、索引无密钥），CP3 = 3.1–3.5 加 4.1（查询词、list、search 与片段、冒烟、文档与规则、端到端）；门禁：12 个任务都有 Files 与 Verify，依赖都在前面、无循环；design 的 Open Questions（optimize）不改变任务结构，在 3.4 回答；2026-12-13 用户确认 | 阶段 4 |
+| S10-4 | 4 开发 | 13 个任务，3 个检查点 | 主执行者 | 已完成 | 任务起点提交 3b1af80；CP1（1.1–1.4）f08ef7c、746cada、d6aa0c1、84c5d8e；CP2（2.1–2.2）8dba899、fc3843c；CP3（3.1–3.5、4.1）9ab52a4、ebd819f、0686473、26ec686、a6b3853、89fe0a7。3.4 第一次冒烟测出变化过的文件重采每个单元约 16 ms，回到设计加 2.3（复用没变的检索单元，4c1a213，用户 2026-12-14 选择），重跑后一次增量采集 41 s → 2.4 s、全量重采 137 s → 20 s；规则 3 处经用户审阅 | 用户 2026-12-14 确认 CP3 |
+| S10-5 | 5 回归与审查 | 规格一致性、六类验证、独立审查、QA、验收证据 | vr-spec-verify 子 agent、独立审查子 agent | 已完成 | 规格一致性：无 CRITICAL，1 个 WARNING（规格文字）与 2 个 SUGGESTION 已修复。独立审查：无 C 级；W1（NUL 让查询报错）、W2（2.3 之前的中间版本第 2 版库之后每次采集失败）、S3（无行号时平局落到库内 id）已修复并加测试和改坏复核；W3（短词只对 ASCII 不分大小写）、S1、S2、S4 接受并写明理由。Rust 243 通过 3 忽略，前端 27 通过，lint、build 通过，降级 SQL 在独立的 SQLite 3.49.1 上验证；没有命令和界面，未做真实浏览器验证 | 待用户确认后进入阶段 6 |

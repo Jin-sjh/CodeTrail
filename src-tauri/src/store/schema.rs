@@ -1,4 +1,4 @@
-//! 建库、版本检查与打开方式（design.md D3、D4）。
+//! 建库、版本检查、迁移与打开方式（N2 design.md D3、D4；N5b design.md D1、D2、D4、D8）。
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// 本应用写的库版本（`PRAGMA user_version`）。
-pub const DB_VERSION: i64 = 1;
+pub const DB_VERSION: i64 = 2;
 
 /// WAL 文件在 checkpoint 之后截回到的上限（字节）。
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
@@ -122,7 +122,58 @@ CREATE VIEW canonical_turns AS SELECT * FROM turns WHERE is_canonical = 1;
 CREATE VIEW canonical_actions AS SELECT * FROM actions WHERE is_canonical = 1;
 ";
 
-/// 打开库：先检查版本，再设置 WAL 等选项，新库建表（D3）。
+/// 第 2 版新增的检索对象（N5b D1、D2）。新库在第 1 版之后执行，第 1 版的库迁移时执行，两者结构相同。
+///
+/// - `search_units`：每个有效的轮次、动作一个检索单元。`turn_id`、`action_id` 不声明外键：
+///   删除内容时不连带删除索引行，索引的增删集中在 `search_index::refresh`（FTS5 逐行删除很慢）。
+///   内容表的主键是 AUTOINCREMENT、不复用，所以目标已删除的单元不会指到别的行。
+/// - `search_fts`：不存原文的 trigram 索引，rowid 就是检索单元的 id。
+/// - `search_unit_bodies`：检索文本的唯一定义，建索引、短词匹配、命中片段都从这里取。
+///   动作参数取 JSON 里反转义后的字符串值（不含键名），Windows 路径能按原样搜到。
+///   视图放在最后：迁移失败的测试靠它最后才建。
+const SCHEMA_V2: &str = "
+CREATE TABLE search_units (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('turn', 'action')),
+    turn_id INTEGER UNIQUE,
+    action_id INTEGER UNIQUE,
+    ident TEXT,
+    body_hash INTEGER,
+    CHECK ((kind = 'turn' AND turn_id IS NOT NULL AND action_id IS NULL)
+        OR (kind = 'action' AND action_id IS NOT NULL AND turn_id IS NULL))
+);
+
+CREATE VIRTUAL TABLE search_fts USING fts5(body, tokenize = 'trigram', content = '', contentless_delete = 1);
+
+CREATE VIEW search_unit_bodies AS
+SELECT u.id AS id,
+       coalesce(t.user_text, '') || char(10) || coalesce(t.assistant_text, '') AS body
+  FROM search_units u JOIN turns t ON t.id = u.turn_id
+UNION ALL
+SELECT u.id,
+       a.tool_name || char(10) ||
+       CASE WHEN json_valid(a.input)
+            THEN coalesce((SELECT group_concat(j.value, char(10) ORDER BY j.id)
+                             FROM json_tree(a.input) j WHERE j.type = 'text'), '')
+            ELSE a.input END
+       || char(10) || coalesce(a.output, '')
+  FROM search_units u JOIN actions a ON a.id = u.action_id;
+";
+
+/// 把第 2 版的库降回第 1 版（N5b D8）。回退到旧版本应用之前执行，内容表不变。
+/// 执行它的 SQLite 要支持 trigram 和 contentless_delete（3.43 及以上），否则删不掉虚拟表。
+/// 回退时由人在 sqlite3 里执行；代码里只有测试和冒烟运行用它。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const DOWNGRADE_V2_TO_V1: &str = "
+BEGIN;
+DROP VIEW search_unit_bodies;
+DROP TABLE search_fts;
+DROP TABLE search_units;
+PRAGMA user_version = 1;
+COMMIT;
+";
+
+/// 打开库：先检查版本，再设置 WAL 等选项，新库建表，第 1 版的库原地迁移（D3、N5b D4）。
 /// 版本比应用新时关闭连接并返回错误，不改动库文件。
 pub fn open(path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = path.parent() {
@@ -143,16 +194,53 @@ pub fn open(path: &Path) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
-    if version == 0 {
-        // 建表和写版本号在同一个事务里：中途失败时库仍是第 0 版，下次重建。
-        let mut conn = conn;
-        let tx = conn.transaction()?;
-        tx.execute_batch(SCHEMA_V1)?;
-        tx.pragma_update(None, "user_version", DB_VERSION)?;
-        tx.commit()?;
-        return Ok(conn);
+    let mut conn = conn;
+    match version {
+        0 => {
+            // 建表和写版本号在同一个事务里：中途失败时库仍是第 0 版，下次重建。
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA_V1)?;
+            tx.execute_batch(SCHEMA_V2)?;
+            tx.pragma_update(None, "user_version", DB_VERSION)?;
+            tx.commit()?;
+        }
+        1 => migrate_v1_to_v2(&mut conn)?,
+        V2 if !search_units_has_identity(&conn)? => repair_interim_v2(&mut conn)?,
+        _ => {}
     }
     Ok(conn)
+}
+
+/// 第 1 版迁移的目标版本。以后 `DB_VERSION` 升到 3 时，这一步仍写 2，再由下一步迁移接着升。
+const V2: i64 = 2;
+
+/// 检索单元表有没有 `ident` 列。开发中间版本写出的第 2 版库没有（N5b 任务 2.3 之前）。
+fn search_units_has_identity(conn: &Connection) -> Result<bool, StoreError> {
+    let n: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pragma_table_info('search_units') WHERE name = 'ident'", [], |r| r.get(0))?;
+    Ok(n > 0)
+}
+
+/// 中间版本的第 2 版库：在一个事务里删掉三个检索对象、按现在的结构重建、重新建单元和索引。
+/// 检索对象全由内容表派生，内容表不动；失败时回滚，库保持原样。
+fn repair_interim_v2(conn: &mut Connection) -> Result<(), StoreError> {
+    let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
+    let tx = conn.transaction().map_err(failed)?;
+    tx.execute_batch("DROP VIEW search_unit_bodies; DROP TABLE search_fts; DROP TABLE search_units;").map_err(failed)?;
+    tx.execute_batch(SCHEMA_V2).map_err(failed)?;
+    super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
+    tx.commit().map_err(failed)
+}
+
+/// 第 1 版原地迁移到第 2 版（N5b D4）：建检索对象、为已有的有效份建单元和索引、写版本号，
+/// 全部在一个事务里。任何一步失败都回滚，库仍是第 1 版、内容不变。
+fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), StoreError> {
+    let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
+    let tx = conn.transaction().map_err(failed)?;
+    tx.execute_batch(SCHEMA_V2).map_err(failed)?;
+    super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
+    tx.pragma_update(None, "user_version", V2).map_err(failed)?;
+    tx.commit().map_err(failed)
 }
 
 #[cfg(test)]
@@ -165,12 +253,12 @@ mod tests {
     }
 
     #[test]
-    fn new_db_uses_wal_version_1_and_foreign_keys() {
+    fn new_db_uses_wal_current_version_and_foreign_keys() {
         let dir = TempDir::new("schema_new");
         let conn = open(&dir.db()).unwrap();
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
         assert_eq!(mode, "wal");
-        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+        assert_eq!(pragma_i64(&conn, "user_version"), DB_VERSION);
         assert_eq!(pragma_i64(&conn, "foreign_keys"), 1);
         assert_eq!(pragma_i64(&conn, "busy_timeout"), 5000);
         assert!(pragma_i64(&conn, "journal_size_limit") > 0);
@@ -191,7 +279,7 @@ mod tests {
         let conn = open(&dir.db()).unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM source_files", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
-        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+        assert_eq!(pragma_i64(&conn, "user_version"), DB_VERSION);
     }
 
     #[test]
@@ -199,14 +287,14 @@ mod tests {
         let dir = TempDir::new("schema_newer");
         {
             let conn = Connection::open(dir.db()).unwrap();
-            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.pragma_update(None, "user_version", DB_VERSION + 1).unwrap();
         }
         match open(&dir.db()) {
-            Err(StoreError::NewerVersion { found: 2, supported: 1 }) => {}
+            Err(StoreError::NewerVersion { found, supported }) if found == DB_VERSION + 1 && supported == DB_VERSION => {}
             other => panic!("应拒绝更新版本的库: {:?}", other.map(|_| ())),
         }
         let conn = Connection::open(dir.db()).unwrap();
-        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert_eq!(pragma_i64(&conn, "user_version"), DB_VERSION + 1);
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
         assert_eq!(mode, "delete", "被拒绝的库不应被改成 WAL");
         let tables: i64 = conn
@@ -264,6 +352,216 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "{}", v);
         }
+    }
+
+    // 审查 W2：开发中间版本写出的第 2 版库（检索单元表没有 ident、body_hash），打开时重建检索对象
+    #[test]
+    fn intermediate_v2_database_is_repaired() {
+        let dir = TempDir::new("schema_v2_interim");
+        let db = v1_db_with_content(&dir);
+        let old_v2 = SCHEMA_V2.replace("    ident TEXT,\n    body_hash INTEGER,\n", "");
+        assert_ne!(old_v2, SCHEMA_V2, "中间版本的表结构应少两列");
+        let before = {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(&old_v2).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            content_snapshot(&conn)
+        };
+        let conn = open(&db).unwrap();
+        let fresh = {
+            let d = TempDir::new("schema_v2_interim_ref");
+            master(&open(&d.db()).unwrap())
+        };
+        assert_eq!(master(&conn), fresh, "修复后的结构与新建的第 2 版相同");
+        assert_eq!(content_snapshot(&conn), before, "内容表不变");
+        crate::store::search_index::assert_index_consistent(&conn);
+        let units: i64 = conn.query_row("SELECT COUNT(*) FROM search_units", [], |r| r.get(0)).unwrap();
+        assert!(units > 0);
+        // 已修复的库再次打开不再重建：重建会删表，计数随之清零
+        conn.execute("UPDATE sqlite_sequence SET seq = 100000 WHERE name = 'search_units'", []).unwrap();
+        drop(conn);
+        let conn = open(&db).unwrap();
+        let seq: i64 = conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'search_units'", [], |r| r.get(0)).unwrap();
+        assert_eq!(seq, 100000, "第二次打开不应重建检索对象");
+    }
+
+    fn master(conn: &Connection) -> Vec<(String, String, String)> {
+        conn.prepare("SELECT type, name, coalesce(sql, '') FROM sqlite_master ORDER BY type, name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn object_exists(conn: &Connection, kind: &str, name: &str) -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2",
+            [kind, name],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    }
+
+    /// 只执行第 1 版建表语句的库，等价于旧版本应用新建的库。
+    pub(crate) fn fresh_v1(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn
+    }
+
+    // trace-store「首次采集建库」：第 2 版带检索单元表、全文索引和检索文本视图
+    #[test]
+    fn new_db_has_search_objects() {
+        let dir = TempDir::new("schema_v2_new");
+        let conn = open(&dir.db()).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert!(object_exists(&conn, "table", "search_units"));
+        assert!(object_exists(&conn, "table", "search_fts"));
+        assert!(object_exists(&conn, "view", "search_unit_bodies"));
+    }
+
+    // D8：降级后与新建的第 1 版库结构相同，id 计数被清掉
+    #[test]
+    fn downgrade_restores_the_v1_schema() {
+        let dir = TempDir::new("schema_downgrade");
+        let conn = open(&dir.db()).unwrap();
+        conn.execute("INSERT INTO search_units (kind, turn_id) VALUES ('turn', 1)", []).unwrap();
+        conn.execute_batch(DOWNGRADE_V2_TO_V1).unwrap();
+        let v1 = fresh_v1(&dir.0.join("v1.db"));
+        assert_eq!(master(&conn), master(&v1));
+        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+        let seq: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_sequence WHERE name = 'search_units'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seq, 0);
+    }
+
+    const CONTENT_TABLES: [&str; 5] = ["source_files", "sessions", "turns", "actions", "file_touches"];
+
+    /// 内容表的全部行，逐列转成文本，用来比较迁移前后是否相同。
+    fn content_snapshot(conn: &Connection) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        for t in CONTENT_TABLES {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {} ORDER BY id", t)).unwrap();
+            let n = stmt.column_count();
+            let rows: Vec<Vec<String>> = stmt
+                .query_map([], |r| {
+                    (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{:?}", v))).collect()
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(!rows.is_empty() || t == "file_touches", "{} 应有数据", t);
+            out.push(vec![t.to_string()]);
+            out.extend(rows);
+        }
+        out
+    }
+
+    /// 用 N2 的采集写入 store 下的虚构会话（含续接会话复制来的轮次），再降成第 1 版。
+    fn v1_db_with_content(dir: &TempDir) -> std::path::PathBuf {
+        use crate::trace::claude_code::{SessionFile, SessionKind};
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_code/store");
+        let files: Vec<SessionFile> = ["sess-orig.jsonl", "sess-resume.jsonl", "sess-fork-c.jsonl"]
+            .iter()
+            .map(|n| SessionFile { path: fixtures.join(n), kind: SessionKind::Main })
+            .collect();
+        let report = crate::store::ingest::ingest_files(&dir.db(), &files, 1_700_000_000_000);
+        assert_eq!((report.error.as_deref(), report.files_failed), (None, 0));
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch(DOWNGRADE_V2_TO_V1).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+        let copies: i64 = conn.query_row("SELECT COUNT(*) FROM turns WHERE is_canonical = 0", [], |r| r.get(0)).unwrap();
+        assert!(copies > 0, "fixture 应含不是有效份的轮次");
+        dir.db()
+    }
+
+    fn one(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    // trace-store「第 1 版的库」
+    #[test]
+    fn v1_database_is_migrated_in_place() {
+        let dir = TempDir::new("schema_migrate");
+        let db = v1_db_with_content(&dir);
+        let before = content_snapshot(&Connection::open(&db).unwrap());
+
+        let conn = open(&db).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert_eq!(content_snapshot(&conn), before, "迁移不应改动内容表");
+        let fresh = open(&dir.0.join("fresh.db")).unwrap();
+        assert_eq!(master(&conn), master(&fresh), "迁移出的库应与新建的第 2 版库结构相同");
+
+        // 每个有效份都有单元和索引行，不是有效份的没有
+        let canonical = one(&conn, "SELECT (SELECT COUNT(*) FROM turns WHERE is_canonical = 1) + (SELECT COUNT(*) FROM actions WHERE is_canonical = 1)");
+        assert!(canonical > 0);
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM search_units"), canonical);
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM search_fts_docsize"), canonical);
+        let wrong = one(
+            &conn,
+            "SELECT COUNT(*) FROM search_units u
+              LEFT JOIN turns t ON t.id = u.turn_id LEFT JOIN actions a ON a.id = u.action_id
+              WHERE coalesce(t.is_canonical, a.is_canonical, 0) <> 1",
+        );
+        assert_eq!(wrong, 0, "不是有效份的不应有单元");
+        conn.execute("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')", []).unwrap();
+
+        // 迁移前就有的内容能搜到：取一个检索单元的检索文本的前 6 个字
+        let text: String = conn
+            .query_row(
+                "SELECT body FROM search_unit_bodies WHERE length(body) >= 6 ORDER BY id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let phrase: String = text.chars().take(6).collect();
+        let hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?1",
+                [format!("\"{}\"", phrase.replace('"', "\"\""))],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(hits >= 1, "迁移前的内容应能搜到");
+    }
+
+    // trace-store「迁移失败」：预先占用视图的名字，让 SCHEMA_V2 在最后一步失败
+    #[test]
+    fn failed_migration_leaves_the_v1_database_untouched() {
+        let dir = TempDir::new("schema_migrate_fail");
+        let db = v1_db_with_content(&dir);
+        let (before_master, before_content) = {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE search_unit_bodies (x INTEGER)").unwrap();
+            (master(&conn), content_snapshot(&conn))
+        };
+        match open(&db) {
+            Err(e @ StoreError::MigrationFailed(_)) => assert!(e.to_string().contains("库升级失败"), "{}", e),
+            other => panic!("迁移应失败: {:?}", other.map(|_| ())),
+        }
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 1);
+        assert_eq!(master(&conn), before_master, "失败后结构应与迁移前完全相同");
+        assert_eq!(content_snapshot(&conn), before_content);
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'search_units' OR name LIKE 'search_fts%'"), 0);
+    }
+
+    // 迁移只做一次：再次打开第 2 版的库不动检索单元
+    #[test]
+    fn migrated_database_is_not_migrated_again() {
+        let dir = TempDir::new("schema_migrate_twice");
+        let db = v1_db_with_content(&dir);
+        let first = {
+            let conn = open(&db).unwrap();
+            (one(&conn, "SELECT COUNT(*) FROM search_units"), one(&conn, "SELECT max(id) FROM search_units"))
+        };
+        let conn = open(&db).unwrap();
+        let second = (one(&conn, "SELECT COUNT(*) FROM search_units"), one(&conn, "SELECT max(id) FROM search_units"));
+        assert_eq!(first, second);
     }
 
     #[test]

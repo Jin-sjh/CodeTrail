@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub mod ingest;
 pub mod mask;
 pub mod schema;
+pub mod search;
+pub(crate) mod search_index;
 
 /// 应用的 identifier，必须与 `tauri.conf.json` 一致（有测试核对）。
 /// 不经过 Tauri 的程序（N7）用它算出库的位置。
@@ -184,6 +186,10 @@ pub fn default_db_dir() -> Option<PathBuf> {
 pub enum StoreError {
     /// 库的 `user_version` 比应用支持的高。
     NewerVersion { found: i64, supported: i64 },
+    /// 把旧版本的库升级到当前版本时失败；升级在一个事务里，库没有改动。
+    MigrationFailed(String),
+    /// 查询不合法（为空、太长）；文案直接给用户看。
+    InvalidQuery(String),
     Sqlite(rusqlite::Error),
     Io(String),
 }
@@ -196,6 +202,8 @@ impl fmt::Display for StoreError {
                 "库的版本比应用新（库是第 {} 版，应用只支持到第 {} 版），请升级应用",
                 found, supported
             ),
+            StoreError::MigrationFailed(e) => write!(f, "库升级失败，原来的库没有改动: {}", e),
+            StoreError::InvalidQuery(e) => write!(f, "{}", e),
             StoreError::Sqlite(e) => write!(f, "库操作失败: {}", e),
             StoreError::Io(e) => write!(f, "文件操作失败: {}", e),
         }
