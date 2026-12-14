@@ -56,6 +56,7 @@
 
 - 为什么不放在二进制里：`main.rs` 是桌面应用的入口，带 `windows_subsystem = "windows"`；MCP 要有控制台标准输入输出，所以必须是单独的二进制。
 - 为什么不拆工作区：改动面大（构建配置、CI、Tauri 的构建路径），MVP 不需要。
+- 源码白名单（`mcp/guard.rs`）匹配前先把源码规整成一行，扫描 `src/mcp/`（不含 `guard.rs`）和 `src/bin/`，跳过名为 `tests` 的目录（夹具要写库；该目录只在 `#[cfg(test)]` 下声明，有测试把关）；`access` 重新导出检索类型，MCP 代码不引用 `store::search`。
 - `[[bin]]` 显式声明 `code-trail`（路径 `src/main.rs`）和 `codetrail-mcp`，`default-run = "code-trail"` 保证 `cargo run`、`npm run tauri dev` 不受影响。
 - MCP 模块只引用 `store::access`、`store::{DB_FILE_NAME, default_db_dir, StoreError}` 和模型类型；不引用 `store::grants`、`store::search`、`store::schema`。因为库里的 `grants`、`schema`、`ingest` 是 `pub`（桌面应用要用），编译器拦不住，所以加一个**白名单**测试：扫描 `src/mcp/` 和 `src/bin/` 下的源码，`store::` 后面只允许 `access`、`DB_FILE_NAME`、`default_db_dir`、`StoreError` 这几项，`rusqlite` 只允许出现 `Connection` 这个类型名，不允许出现 `execute`、`execute_batch`、`open_with_flags`、`Connection::open`、`include!`、`use code_trail::store::*`；阶段 5 的审查也核对这一点。
 - Tauri 打包：Tauri 的命令行工具如何处理除主程序之外的二进制，没有从文档里确认，评审记得它会把所有 `[[bin]]` 交给打包器。本机和 CI 都不做打包（目标只有 macOS 的 dmg，CI 只跑 `cargo check` 和 `cargo test`），所以无法实测。决定：保持两个 `[[bin]]`，不用 `required-features`（评审指出它可能让打包器找不到文件而失败，比被打进安装包更糟）；任务 1.2 在本机跑一次 `npm run tauri build -- --no-bundle` 确认两个二进制都能编译、桌面应用的构建不受影响；打包行为留给用户在 macOS 上验证。最坏情况是 MCP 程序随 `.app` 一起发布，它是只读的，后果可以接受；不想要时再改成放进 `examples/`。接入说明里写明首次构建会编译整个 Tauri 依赖树，很慢。
