@@ -117,7 +117,6 @@ impl IngestState {
     }
 
     /// 换库锁：管理授权的命令打开库之前先取它，避开重建换库的空档。
-    #[allow(dead_code)] // 任务 3.1 的命令使用
     pub fn swap_lock(&self) -> &Mutex<()> {
         &self.inner.swap
     }

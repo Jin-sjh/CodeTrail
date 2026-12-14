@@ -3,9 +3,6 @@
 //! 这里是管理用的：能改授权、能看到全部项目的路径，只给 Tauri 命令和重建使用。
 //! 给 MCP 用的只读入口在 `access`，那里没有这些函数。
 
-// N6 任务 3.1 接入命令之前只有测试调用
-#![cfg_attr(not(test), allow(dead_code))]
-
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 

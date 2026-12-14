@@ -78,7 +78,7 @@
 
 ## 3. 命令、冒烟、文档（CP3）
 
-- [ ] 3.1 两个 Tauri 命令与前端类型
+- [x] 3.1 两个 Tauri 命令与前端类型
   - Files: `src-tauri/src/main.rs`、`src/types.ts`
   - Steps:
     - 先写测试。核心函数 `list_trace_projects_core(db, lock)`、`set_project_mcp_access_core(db, lock, path, allowed)`：先取换库锁，再 `schema::open`，调用 `grants`；错误中文，库忙说“数据库正忙，请稍后再试”。

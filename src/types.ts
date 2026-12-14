@@ -89,6 +89,15 @@ export interface IngestReport {
   error: string | null;
 }
 
+// ── 项目授权（N6）：与 src-tauri/src/store/grants.rs 的 ProjectInfo 对应 ──
+
+export interface TraceProject {
+  project_path: string;
+  session_count: number;
+  last_active_ms: number | null;
+  mcp_allowed: boolean;
+}
+
 export interface IngestStatus {
   running: boolean;
   last: IngestReport | null;

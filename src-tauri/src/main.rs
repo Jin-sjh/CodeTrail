@@ -2058,6 +2058,76 @@ async fn get_ingest_status(state: tauri::State<'_, store::IngestState>) -> Resul
     Ok(state.status())
 }
 
+// ── 项目授权（N6）────────────────────────────
+
+/// 库操作的错误转成面向用户的中文；库被别的连接占着（超时）时提示稍后再试。
+fn trace_store_error(e: store::StoreError) -> String {
+    use rusqlite::ErrorCode;
+    match &e {
+        store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if matches!(f.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>
+        {
+            "数据库正忙，请稍后再试".to_string()
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// 先取换库锁（避开重建换库的空档，那时打开库会在原路径建出空库），再打开库。
+fn with_trace_db<T>(
+    db: &Path,
+    swap_lock: &std::sync::Mutex<()>,
+    f: impl FnOnce(&mut rusqlite::Connection) -> Result<T, store::StoreError>,
+) -> Result<T, String> {
+    let _held = swap_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut conn = store::schema::open(db).map_err(trace_store_error)?;
+    f(&mut conn).map_err(trace_store_error)
+}
+
+fn list_trace_projects_core(db: &Path, swap_lock: &std::sync::Mutex<()>) -> Result<Vec<store::grants::ProjectInfo>, String> {
+    with_trace_db(db, swap_lock, |conn| store::grants::list_projects(conn))
+}
+
+fn set_project_mcp_access_core(
+    db: &Path,
+    swap_lock: &std::sync::Mutex<()>,
+    project_path: &str,
+    allowed: bool,
+    now_ms: i64,
+) -> Result<(), String> {
+    with_trace_db(db, swap_lock, |conn| store::grants::set_project_access(conn, project_path, allowed, now_ms))
+}
+
+/// 列出库里的项目和各自的授权状态。
+#[tauri::command]
+async fn list_trace_projects(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, store::IngestState>,
+) -> Result<Vec<store::grants::ProjectInfo>, String> {
+    let db = trace_db_path(&app)?;
+    let inner = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || list_trace_projects_core(&db, inner.swap_lock()))
+        .await
+        .map_err(|e| format!("读取项目列表时出错: {}", e))?
+}
+
+/// 开启或撤销某个项目的“允许 MCP 查询”。采集进行时也可以设置；只与重建换库的一小段互斥。
+#[tauri::command]
+async fn set_project_mcp_access(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, store::IngestState>,
+    project_path: String,
+    allowed: bool,
+) -> Result<(), String> {
+    let db = trace_db_path(&app)?;
+    let inner = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_project_mcp_access_core(&db, inner.swap_lock(), &project_path, allowed, store::now_ms())
+    })
+    .await
+    .map_err(|e| format!("设置授权时出错: {}", e))?
+}
+
 /// 启动时的后台采集（D10）：在这里同步占用标记，窗口出现时状态已经是“正在采集”。
 fn start_startup_ingest(app: &tauri::App) {
     use tauri::Manager;
@@ -2108,7 +2178,132 @@ fn main() {
             ingest_now,
             rebuild_trace_store,
             get_ingest_status,
+            list_trace_projects,
+            set_project_mcp_access,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod project_access_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn temp_db(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("codetrail_cmd_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join(store::DB_FILE_NAME);
+        let conn = store::schema::open(&db).unwrap();
+        for (n, p) in [(1, "/p/a"), (2, "/p/b")] {
+            conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', ?1, 'ok', 0)", [format!("/s/{}", n)]).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, started_at_ms, models, observed_session_ids,
+                                       diagnostics, status_kind, schema_version, source_path)
+                 VALUES (last_insert_rowid(), 'claude_code', ?1, ?2, ?3, '[]', '[]', '[]', 'ok', 1, ?4)",
+                rusqlite::params![format!("s{}", n), p, n * 100, format!("/s/{}", n)],
+            )
+            .unwrap();
+        }
+        (dir, db)
+    }
+
+    // project-access「列出与设置」
+    #[test]
+    fn list_and_set_round_trip() {
+        let (dir, db) = temp_db("roundtrip");
+        let lock = Mutex::new(());
+        let first = list_trace_projects_core(&db, &lock).unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|p| !p.mcp_allowed));
+        set_project_mcp_access_core(&db, &lock, "/p/a", true, 1).unwrap();
+        let after = list_trace_projects_core(&db, &lock).unwrap();
+        let flag = |p: &str| after.iter().find(|x| x.project_path == p).unwrap().mcp_allowed;
+        assert!(flag("/p/a") && !flag("/p/b"));
+        set_project_mcp_access_core(&db, &lock, "/p/a", false, 2).unwrap();
+        assert!(list_trace_projects_core(&db, &lock).unwrap().iter().all(|p| !p.mcp_allowed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 「不认识的项目」：中文错误，授权没有改变
+    #[test]
+    fn unknown_project_gives_a_chinese_error_and_changes_nothing() {
+        let (dir, db) = temp_db("unknown");
+        let lock = Mutex::new(());
+        let err = set_project_mcp_access_core(&db, &lock, "/p/none", true, 1).unwrap_err();
+        assert!(err.contains("没有这个项目"), "{}", err);
+        let err = set_project_mcp_access_core(&db, &lock, "", true, 1).unwrap_err();
+        assert!(err.contains("不能为空"), "{}", err);
+        assert!(list_trace_projects_core(&db, &lock).unwrap().iter().all(|p| !p.mcp_allowed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 「采集进行中设置授权」：普通采集占着标记时照常设置
+    #[test]
+    fn granting_works_while_an_ingest_is_running() {
+        let (dir, db) = temp_db("while_ingest");
+        let state = store::IngestState::default();
+        let _guard = state.try_begin().unwrap();
+        assert!(state.status().running);
+        set_project_mcp_access_core(&db, state.swap_lock(), "/p/b", true, 1).unwrap();
+        assert!(list_trace_projects_core(&db, state.swap_lock()).unwrap().iter().any(|p| p.project_path == "/p/b" && p.mcp_allowed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 「重建换库期间设置授权」：换库锁被占着时命令等待，放锁后才执行
+    #[test]
+    fn commands_wait_for_the_swap_lock() {
+        let (dir, db) = temp_db("lock");
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let (db2, l2) = (db.clone(), lock.clone());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d2 = done.clone();
+        let t = std::thread::spawn(move || {
+            let r = set_project_mcp_access_core(&db2, &l2, "/p/a", true, 1);
+            d2.store(true, std::sync::atomic::Ordering::SeqCst);
+            r
+        });
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst), "锁被占着，命令不应执行");
+        assert!(list_trace_projects_core(&db, &Mutex::new(())).unwrap().iter().all(|p| !p.mcp_allowed), "还没改动");
+        drop(held);
+        t.join().unwrap().unwrap();
+        assert!(list_trace_projects_core(&db, &lock).unwrap().iter().any(|p| p.project_path == "/p/a" && p.mcp_allowed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 库被占着（5 秒超时）时返回“数据库正忙”
+    #[test]
+    fn busy_database_is_reported_in_chinese() {
+        let e = store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ));
+        assert_eq!(trace_store_error(e), "数据库正忙，请稍后再试");
+    }
+
+    // 命令契约：字段名与 src/types.ts 的 TraceProject 逐个对应，两个命令已注册
+    #[test]
+    fn project_fields_match_the_frontend_type_and_commands_are_registered() {
+        let info = store::grants::ProjectInfo { project_path: "/p".into(), session_count: 1, last_active_ms: Some(2), mcp_allowed: true };
+        let v = serde_json::to_value(&info).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["last_active_ms", "mcp_allowed", "project_path", "session_count"]);
+        let ts = include_str!("../../src/types.ts");
+        let start = ts.find("export interface TraceProject").expect("types.ts 缺少 TraceProject");
+        let block = &ts[start..ts[start..].find('}').map(|i| start + i).unwrap()];
+        for k in &keys {
+            assert!(block.contains(&format!("{}:", k)), "TraceProject 缺少字段 {}", k);
+        }
+        assert_eq!(block.matches(": ").count(), keys.len(), "TraceProject 的字段数应与 Rust 一致");
+        let src = include_str!("main.rs");
+        let handler = &src[src.find("generate_handler![").unwrap()..];
+        let handler = &handler[..handler.find(']').unwrap()];
+        for cmd in ["list_trace_projects", "set_project_mcp_access"] {
+            assert!(handler.contains(cmd), "{} 未在 generate_handler! 注册", cmd);
+        }
+    }
 }
