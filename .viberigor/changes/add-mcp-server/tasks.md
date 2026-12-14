@@ -41,7 +41,7 @@
 
 ## 2. 授权查询层的新函数（CP2）
 
-- [ ] 2.1 错误类型与只读打开
+- [x] 2.1 错误类型与只读打开
   - Files: `src-tauri/src/store/mod.rs`、`src-tauri/src/store/access.rs`
   - Steps:
     - 新增 `StoreError::{NoDatabase, RebuildPending, NotATraceDatabase, UnsupportedVersion, AmbiguousSession}` 和中文文案（design D5、D6；文案不含路径，不暗示数据丢失）。

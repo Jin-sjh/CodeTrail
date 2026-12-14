@@ -6,10 +6,14 @@
 // N7 接入之前只有测试调用
 #![cfg_attr(not(test), allow(dead_code))]
 
-use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
 use super::search::{list_in, search_in, Page, Scope, SearchFilter, SearchOrder, SearchPage};
+use super::schema::DB_VERSION;
 use super::StoreError;
 
 /// 已授权项目的一行。字段是 N7 返回给 agent 的内容，不含授权状态以外的管理信息。
@@ -43,6 +47,49 @@ pub fn list_authorized_projects(conn: &Connection) -> Result<Vec<AuthorizedProje
         Ok(AuthorizedProject { project_path: r.get(0)?, session_count: r.get(1)?, last_active_ms: r.get(2)? })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 只读打开库（N7 design D5）：不建库、不迁移、不恢复被中断的重建。
+///
+/// 1. 库旁有 `.bak`：新库已换入但授权还没对账（或换库被中断），只有桌面应用的 `recover_swap` 能恢复，
+///    这里一律拒绝（`RebuildPending`）。`.rebuild` 是重建进行中的临时库，原库仍完整，不影响读取。
+/// 2. 库文件不存在、或打开时文件消失（`SQLITE_CANTOPEN`）：`NoDatabase`，不创建文件。
+/// 3. 只读标志加 `query_only`；`user_version` 为 0（空文件）是 `NotATraceDatabase`，与当前版本不一致是
+///    `UnsupportedVersion`（旧版本的库没有授权保护，不当作“全部未授权”去查）。
+///
+/// 每次工具调用打开一个，用完即丢：撤销授权只对连接指向的文件成立，重建会换文件。
+pub fn open_readonly(path: &Path) -> Result<Connection, StoreError> {
+    if sibling(path, ".bak").exists() {
+        return Err(StoreError::RebuildPending);
+    }
+    if !path.exists() {
+        return Err(StoreError::NoDatabase);
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(open_error)?;
+    conn.pragma_update(None, "query_only", true).map_err(open_error)?;
+    conn.busy_timeout(Duration::from_millis(5000)).map_err(open_error)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(open_error)?;
+    if version == 0 {
+        return Err(StoreError::NotATraceDatabase);
+    }
+    if version != DB_VERSION {
+        return Err(StoreError::UnsupportedVersion { found: version, supported: DB_VERSION });
+    }
+    Ok(conn)
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn open_error(e: rusqlite::Error) -> StoreError {
+    match &e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::CannotOpen => StoreError::NoDatabase,
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::NotADatabase => StoreError::NotATraceDatabase,
+        _ => StoreError::Sqlite(e),
+    }
 }
 
 /// 授权后的关键词检索（design D4）：只返回已授权项目的轮次和动作。参数、结果与 `store::search::search` 相同，
@@ -79,6 +126,135 @@ mod tests {
     use crate::store::grants::set_project_access;
     use crate::store::schema;
     use crate::store::test_util::{add_session_row, TempDir};
+
+    // ── open_readonly（N7 任务 2.1）──
+
+    fn file_bytes(path: &std::path::Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    fn dir_listing(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// 一个关闭了所有连接的第 3 版库，里面有一个已授权的项目和一个会话。
+    fn closed_db(name: &str) -> TempDir {
+        let dir = TempDir::new(name);
+        {
+            let mut conn = schema::open(&dir.db()).unwrap();
+            add_session_row(&conn, 1, Some("/p/x"), Some(10), Some(20));
+            set_project_access(&mut conn, "/p/x", true, 1).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_missing_database_is_reported_and_not_created() {
+        let dir = TempDir::new("ro_missing");
+        let before = dir_listing(&dir);
+        assert!(matches!(open_readonly(&dir.db()), Err(StoreError::NoDatabase)));
+        assert_eq!(dir_listing(&dir), before, "不应创建任何文件");
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_opened_is_reported_as_no_database() {
+        // 存在性检查之后、打开之前文件可能消失；打不开（`SQLITE_CANTOPEN`）同样按“没有库”处理。这里用一个目录当路径。
+        let dir = TempDir::new("ro_cantopen");
+        let sub = dir.0.join("trace.db");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(matches!(open_readonly(&sub), Err(StoreError::NoDatabase)));
+    }
+
+    #[test]
+    fn a_leftover_backup_fails_closed_even_when_the_database_exists() {
+        // 库和 `.bak` 同时存在：新库已换入、授权还没对账。库里有一个已被撤销的授权，也不能读到内容。
+        let dir = closed_db("ro_bak_with_db");
+        std::fs::write(dir.0.join("trace.db.bak"), b"old").unwrap();
+        assert!(matches!(open_readonly(&dir.db()), Err(StoreError::RebuildPending)));
+    }
+
+    #[test]
+    fn a_leftover_backup_without_the_database_fails_closed_and_creates_nothing() {
+        let dir = TempDir::new("ro_bak_only");
+        std::fs::write(dir.0.join("trace.db.bak"), b"old").unwrap();
+        let before = dir_listing(&dir);
+        assert!(matches!(open_readonly(&dir.db()), Err(StoreError::RebuildPending)));
+        assert_eq!(dir_listing(&dir), before);
+    }
+
+    #[test]
+    fn a_rebuild_in_progress_does_not_block_reading() {
+        // `.rebuild` 是重建进行中的临时库，原库仍然完整可读。
+        let dir = closed_db("ro_rebuild_tmp");
+        std::fs::write(dir.0.join("trace.db.rebuild"), b"partial").unwrap();
+        let conn = open_readonly(&dir.db()).unwrap();
+        assert!(is_project_allowed(&conn, "/p/x").unwrap());
+    }
+
+    #[test]
+    fn an_empty_file_is_not_a_trace_database_and_stays_untouched() {
+        let dir = TempDir::new("ro_empty_file");
+        std::fs::write(dir.db(), b"").unwrap();
+        assert!(matches!(open_readonly(&dir.db()), Err(StoreError::NotATraceDatabase)));
+        assert_eq!(file_bytes(&dir.db()), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_different_schema_version_is_refused_without_touching_the_database() {
+        let dir = closed_db("ro_version");
+        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        let before = file_bytes(&dir.db());
+        match open_readonly(&dir.db()) {
+            Err(StoreError::UnsupportedVersion { found, supported }) => {
+                assert_eq!((found, supported), (2, schema::DB_VERSION));
+            }
+            other => panic!("应返回 UnsupportedVersion，实际 {:?}", other.map(|_| ())),
+        }
+        assert_eq!(file_bytes(&dir.db()), before, "库不应被改动");
+    }
+
+    #[test]
+    fn a_normal_database_opens_and_answers_queries() {
+        let dir = closed_db("ro_normal");
+        let conn = open_readonly(&dir.db()).unwrap();
+        assert!(is_project_allowed(&conn, "/p/x").unwrap());
+        assert!(!is_project_allowed(&conn, "/p/other").unwrap());
+        let sessions: i64 = conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(sessions, 1);
+    }
+
+    #[test]
+    fn the_connection_is_read_only_at_both_layers() {
+        // 两层各自独立：打开标志是只读，`query_only` 也开着。去掉任何一层，另一层仍会挡住写入，所以要分别断言。
+        let dir = closed_db("ro_layers");
+        let conn = open_readonly(&dir.db()).unwrap();
+        assert!(conn.is_readonly(rusqlite::DatabaseName::Main).unwrap(), "打开标志应是只读");
+        let query_only: i64 = conn.query_row("PRAGMA query_only", [], |r| r.get(0)).unwrap();
+        assert_eq!(query_only, 1);
+    }
+
+    #[test]
+    fn the_connection_cannot_write() {
+        let dir = closed_db("ro_no_write");
+        let conn = open_readonly(&dir.db()).unwrap();
+        assert!(conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/y', 1)", []).is_err());
+        assert!(conn.execute("DELETE FROM project_access", []).is_err());
+        assert!(is_project_allowed(&conn, "/p/x").unwrap(), "授权不应被改动");
+    }
+
+    #[test]
+    fn opening_and_querying_leaves_the_main_file_byte_for_byte() {
+        let dir = closed_db("ro_unchanged");
+        let before = file_bytes(&dir.db());
+        {
+            let conn = open_readonly(&dir.db()).unwrap();
+            let _ = list_authorized_projects(&conn).unwrap();
+            let _ = list(&conn, &SearchFilter::default(), SearchOrder::Newest, Page::first(5)).unwrap();
+        }
+        assert_eq!(file_bytes(&dir.db()), before);
+    }
 
     fn db(name: &str) -> (TempDir, Connection) {
         let dir = TempDir::new(name);

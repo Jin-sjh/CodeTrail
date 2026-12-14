@@ -206,6 +206,16 @@ pub enum StoreError {
     InvalidProject,
     /// 库里没有这个项目（没有会话，也没有授权记录），不能授权。
     UnknownProject,
+    /// 只读打开时库文件不存在（N7）。
+    NoDatabase,
+    /// 库旁有重建换库留下的备份：新库的授权可能还没对账，只有桌面应用能恢复，只读打开一律拒绝（N7）。
+    RebuildPending,
+    /// 文件存在但不是本应用的库（`user_version` 为 0，如空文件）（N7）。
+    NotATraceDatabase,
+    /// 只读打开时库的表结构版本与应用的不一致；只读打开不迁移、不降级（N7）。
+    UnsupportedVersion { found: i64, supported: i64 },
+    /// 会话标识在已授权的会话里不唯一，要补来源文件路径（N7）。
+    AmbiguousSession,
     Sqlite(rusqlite::Error),
     Io(String),
 }
@@ -223,6 +233,15 @@ impl fmt::Display for StoreError {
             StoreError::NotAuthorized => write!(f, "这个项目没有授权给 MCP 查询"),
             StoreError::InvalidProject => write!(f, "项目路径不能为空"),
             StoreError::UnknownProject => write!(f, "库里没有这个项目，无法设置授权"),
+            StoreError::NoDatabase => write!(f, "还没有本地库，请先打开 CodeTrail 完成一次采集"),
+            StoreError::RebuildPending => write!(f, "库正在重建，或上次重建被中断，请打开 CodeTrail 完成后再试"),
+            StoreError::NotATraceDatabase => write!(f, "这个文件不是 CodeTrail 的本地库"),
+            StoreError::UnsupportedVersion { found, supported } => write!(
+                f,
+                "库的版本（第 {} 版）与当前程序（第 {} 版）不一致，请先升级并打开 CodeTrail",
+                found, supported
+            ),
+            StoreError::AmbiguousSession => write!(f, "这个会话标识对应不止一个会话，请同时给出来源文件路径"),
             StoreError::Sqlite(e) => write!(f, "库操作失败: {}", e),
             StoreError::Io(e) => write!(f, "文件操作失败: {}", e),
         }
