@@ -4,12 +4,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-// 路径范围校验与密钥遮蔽
-mod security;
-// 统一 Trace 模型与 Claude Code 会话解析（N1、N3）
-mod trace;
-// 本地 Trace 库（N2）
-mod store;
+// 路径范围校验、统一 Trace 模型与会话解析、本地 Trace 库都在库里（lib.rs），MCP 程序（N7）共用同一份代码
+use code_trail_lib::{security, store};
 
 // ── 数据结构 ─────────────────────────────────
 

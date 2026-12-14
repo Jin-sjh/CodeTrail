@@ -21,7 +21,7 @@
   - No test needed: 只记录基线。
   - Depends on: 无
 
-- [ ] 1.2 拆库
+- [x] 1.2 拆库
   - Files: `src-tauri/Cargo.toml`、`src-tauri/src/lib.rs`、`src-tauri/src/main.rs`、`src-tauri/src/store/ingest.rs`（`recover_swap` 改 `pub`）、`src-tauri/src/bin/codetrail-mcp.rs`（占位，只有空的 `main`）
   - Steps:
     - `crate-type` 加 `rlib`；`default-run = "code-trail"`；显式写两个 `[[bin]]`（`code-trail` 指向 `src/main.rs`，`codetrail-mcp` 指向 `src/bin/codetrail-mcp.rs`）。
