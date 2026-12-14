@@ -225,6 +225,7 @@ fn roll_back(moved: &[(std::path::PathBuf, std::path::PathBuf)]) -> String {
 /// - 库文件不在而备份在：换库在两次改名之间被中断，把备份改回来；
 /// - 库文件和备份都在：新库已换入、还没对账就被中断，补做对账（新库里不在备份里的授权删除），再删备份。
 ///   不补做的话，换库前后被别处撤销的授权会留在新库里、一直有效。
+///
 /// 打开库的入口（采集、重建、管理授权的命令）都先调用它：库文件不在时直接打开会建出空库，授权随之丢失。
 pub(crate) fn recover_swap(db_path: &Path) -> Result<(), StoreError> {
     restore_interrupted_swap(db_path)?;
