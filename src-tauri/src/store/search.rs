@@ -146,16 +146,41 @@ pub(crate) fn parse_query(text: &str) -> Result<Query, StoreError> {
 
 /// 关键词检索：结果的检索文本里同时包含所有的词（D6）。长词走全文索引，短词用子串匹配；
 /// 片段围绕第一个命中的词截取。查询为空或太长时返回错误。
-pub fn search(
+///
+/// 不带授权：返回全部项目的内容，只给 `store` 内部用（桌面应用自己的界面以后经由明确命名的函数用它）。
+/// 给 MCP 的入口是 `access::search`。
+pub(in crate::store) fn search(
     conn: &Connection,
     text: &str,
     filter: &SearchFilter,
     order: SearchOrder,
     page: Page,
 ) -> Result<SearchPage, StoreError> {
+    search_in(conn, text, filter, order, page, Scope::All)
+}
+
+/// 查询的范围：全部，或只含已授权的项目（N6 design D4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::store) enum Scope {
+    All,
+    Authorized,
+}
+
+/// 授权条件：项目路径非空，并且在授权表里。没有项目路径（NULL）的会话不满足 `IN`，永远不出现。
+/// 作为第二道保险，不依赖调用方先检查过项目过滤。
+const AUTHORIZED_ONLY: &str = "s.project_path <> '' AND s.project_path IN (SELECT project_path FROM project_access)";
+
+pub(in crate::store) fn search_in(
+    conn: &Connection,
+    text: &str,
+    filter: &SearchFilter,
+    order: SearchOrder,
+    page: Page,
+    scope: Scope,
+) -> Result<SearchPage, StoreError> {
     let query = parse_query(text)?;
     let terms: Vec<&str> = query.terms().map(String::as_str).collect();
-    run(conn, Some(&query), filter, order, page, |body| keyword_snippet(body, &terms))
+    run(conn, Some(&query), filter, order, page, scope, |body| keyword_snippet(body, &terms))
 }
 
 /// 片段里命中词前后各取的字符数。
@@ -208,8 +233,25 @@ fn first_hit(chars: &[char], terms: &[&str], fold: &dyn Fn(char) -> Vec<char>) -
 const HEAD_SNIPPET_CHARS: usize = 120;
 
 /// 结构化查询：按过滤条件列出检索单元，按时间排序、分页（D5）。片段取检索文本开头 120 个字。
-pub fn list(conn: &Connection, filter: &SearchFilter, order: SearchOrder, page: Page) -> Result<SearchPage, StoreError> {
-    run(conn, None, filter, order, page, |body| head_snippet(body, HEAD_SNIPPET_CHARS))
+///
+/// 不带授权，可见性同 `search`；给 MCP 的入口是 `access::list`。
+pub(in crate::store) fn list(
+    conn: &Connection,
+    filter: &SearchFilter,
+    order: SearchOrder,
+    page: Page,
+) -> Result<SearchPage, StoreError> {
+    list_in(conn, filter, order, page, Scope::All)
+}
+
+pub(in crate::store) fn list_in(
+    conn: &Connection,
+    filter: &SearchFilter,
+    order: SearchOrder,
+    page: Page,
+    scope: Scope,
+) -> Result<SearchPage, StoreError> {
+    run(conn, None, filter, order, page, scope, |body| head_snippet(body, HEAD_SNIPPET_CHARS))
 }
 
 /// 单元所在的轮次：轮次单元是它自己，动作单元是动作所在的轮次。
@@ -239,11 +281,15 @@ fn run(
     filter: &SearchFilter,
     order: SearchOrder,
     page: Page,
+    scope: Scope,
     snippet: impl Fn(&str) -> String,
 ) -> Result<SearchPage, StoreError> {
     use rusqlite::types::Value;
 
     let mut conds: Vec<String> = vec![UNIT_CANONICAL.to_string()];
+    if scope == Scope::Authorized {
+        conds.push(AUTHORIZED_ONLY.to_string());
+    }
     let mut args: Vec<Value> = Vec::new();
     // 长词：全文索引的候选；短词：在候选（没有长词时是全部单元）的检索文本里做子串匹配
     let fts = query.and_then(Query::fts_expr);
@@ -367,7 +413,7 @@ fn head_snippet(body: &str, len: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rusqlite::params;
 
     use super::*;
@@ -376,7 +422,7 @@ mod tests {
 
     // ---- 测试数据：直接写入虚构的会话、轮次、动作和文件触达，再同步索引 ----
 
-    fn add_session(conn: &Connection, path: &str, source: &str, project: &str) -> i64 {
+    pub(crate) fn add_session(conn: &Connection, path: &str, source: &str, project: &str) -> i64 {
         conn.execute(
             "INSERT INTO source_files (source, path, status, missing) VALUES (?1, ?2, 'ok', 0)",
             params![source, path],
@@ -393,7 +439,7 @@ mod tests {
         conn.last_insert_rowid()
     }
 
-    fn add_turn(conn: &Connection, sid: i64, idx: i64, line: i64, time: Option<i64>, user: &str, canonical: bool) -> i64 {
+    pub(crate) fn add_turn(conn: &Connection, sid: i64, idx: i64, line: i64, time: Option<i64>, user: &str, canonical: bool) -> i64 {
         conn.execute(
             "INSERT INTO turns (session_id, source, idx, kind, is_copy, is_canonical, image_count, started_at_ms,
                                 user_text, assistant_text, source_line)
@@ -405,7 +451,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add_action(
+    pub(crate) fn add_action(
         conn: &Connection,
         tid: i64,
         idx: i64,
@@ -435,7 +481,7 @@ mod tests {
         aid
     }
 
-    fn sync(conn: &mut Connection) {
+    pub(crate) fn sync(conn: &mut Connection) {
         let tx = conn.transaction().unwrap();
         crate::store::search_index::refresh(&tx).unwrap();
         tx.commit().unwrap();
@@ -462,7 +508,7 @@ mod tests {
     }
 
     /// 结果的标签：来源文件、类型、轮次位置、动作位置。
-    fn labels(page: &SearchPage) -> Vec<String> {
+    pub(crate) fn labels(page: &SearchPage) -> Vec<String> {
         page.hits
             .iter()
             .map(|h| match h.action_index {

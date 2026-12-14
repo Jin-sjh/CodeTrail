@@ -1652,6 +1652,38 @@ mod tests {
         assert_eq!(ts, "const token = loadToken();\n");
     }
 
+    // N6 project-access「搜密钥原文」：已授权项目的授权查询，搜密钥原文没有结果，结果和片段里也没有原文
+    #[test]
+    fn scoped_queries_never_return_secrets() {
+        use crate::store::access;
+        use crate::store::grants::set_project_access;
+        use crate::store::search::{Page, SearchFilter, SearchOrder, MAX_PAGE};
+        let dir = TempDir::new("mask_scoped");
+        let s = secrets();
+        let path = dir.0.join("sess-secret.jsonl");
+        write_secret_session(&path, &s);
+        let r = ingest_files(&dir.db(), &[SessionFile { path: path.clone(), kind: SessionKind::Main }], NOW);
+        assert_eq!((r.error.as_deref(), r.files_processed), (None, 1));
+        let mut conn = schema::open(&dir.db()).unwrap();
+        // 虚构会话没有项目路径：给它一个，再授权
+        conn.execute("UPDATE sessions SET project_path = '/work/demo'", []).unwrap();
+        // 授权之前什么都查不到（对照在下面）
+        let first = Page::first(MAX_PAGE);
+        assert!(access::list(&conn, &SearchFilter::default(), SearchOrder::Newest, first).unwrap().hits.is_empty());
+        set_project_access(&mut conn, "/work/demo", true, 1).unwrap();
+        let everything = access::list(&conn, &SearchFilter::default(), SearchOrder::Oldest, first).unwrap();
+        assert!(everything.hits.len() >= 3, "授权之后看得到这个会话的内容（{} 条）", everything.hits.len());
+        let json = serde_json::to_string(&everything).unwrap();
+        let ok = access::search(&conn, "令牌是", &SearchFilter::default(), SearchOrder::Newest, first).unwrap();
+        assert_eq!(ok.hits.len(), 1, "对照：没被遮蔽的词能搜到");
+        for secret in [&s.token, &s.cmd_value, &s.out_value, &s.param_value, &s.env_value, &s.url_pass] {
+            assert!(!json.contains(secret.as_str()), "列出的结果里有明文");
+            let hit = access::search(&conn, secret, &SearchFilter::default(), SearchOrder::Newest, first).unwrap();
+            assert!(hit.hits.is_empty(), "按密钥原文能搜到");
+            assert!(!serde_json::to_string(&ok).unwrap().contains(secret.as_str()));
+        }
+    }
+
     // 1.3 的读回比较在启用遮蔽后仍成立：fixture 里没有会被遮蔽的内容
     #[test]
     fn fixtures_are_unchanged_by_masking() {

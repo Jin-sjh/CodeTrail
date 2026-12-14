@@ -193,7 +193,6 @@ pub enum StoreError {
     /// 查询不合法（为空、太长）；文案直接给用户看。
     InvalidQuery(String),
     /// 项目没有授权给 MCP 查询（含库里根本没有这个项目：两种情况给同一个错误，不让调用方借此探测项目是否存在）。
-    #[allow(dead_code)] // 任务 2.1 的授权查询层使用
     NotAuthorized,
     /// 项目路径为空，不能授权。
     InvalidProject,

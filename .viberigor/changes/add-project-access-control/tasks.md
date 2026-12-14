@@ -57,7 +57,7 @@
 
 ## 2. 重建与授权查询层（CP2）
 
-- [ ] 2.1 授权查询层 `access::search` / `access::list`
+- [x] 2.1 授权查询层 `access::search` / `access::list`
   - Files: `src-tauri/src/store/search.rs`、`src-tauri/src/store/access.rs`
   - Steps:
     - 先写会失败的测试（先放返回不带授权结果的桩，让“看不到”的断言失败）。
