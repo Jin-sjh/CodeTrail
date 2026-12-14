@@ -73,7 +73,7 @@
   - Verify: `cargo test … mcp::format`：时间的各种写法和错误（`since` 晚于 `until` 由工具层判断）；截断在多字节字符边界不 panic（中文、emoji）；转义密集的内容（引号、换行、控制字符）序列化后仍不超过上限；单条超限也至少放下一条且向前；游标往返一致，指纹不同、版本不对、被篡改的游标都解码失败；预算逐页读完不重复不遗漏。改坏复核：按原文长度而非序列化后长度度量、截断用字节下标、游标不校验指纹，各一次，确认对应测试失败。全量 `cargo test …`。
   - Depends on: 2.3
 
-- [ ] 3.2 协议层（`mcp/protocol.rs`）
+- [x] 3.2 协议层（`mcp/protocol.rs`）
   - Files: `src-tauri/src/mcp/protocol.rs`、`src-tauri/src/mcp/mod.rs`
   - Steps:
     - 先读官方 schema 页，把新代协议里 `server/discover`、`resultType`、`ttlMs`、`cacheScope`、`_meta` 的 serverInfo、`-32022` 的字段值原样写成测试数据，注明出处和日期；`server/discover` 结果字段在这里定下来，写进 `verification.md`。
