@@ -18,3 +18,29 @@
 | 3.1 | `cargo test … project_access_tests`；`cargo test …` 全量；`cargo clippy …`（含 `--all-targets`）；`npm run lint`、`npm test`、`npm run build`；五次改坏复核 | 全量 294 通过、3 忽略（2.2 之后新增 6 个）；clippy 7 / 23 同基线；前端 lint 无报错、27 个测试通过、build 通过（`tsconfig.tsbuildinfo` 已恢复）。实现：`list_trace_projects`、`set_project_mcp_access` 两个命令及核心函数 `list_trace_projects_core`、`set_project_mcp_access_core`（先取换库锁，再 `schema::open`，用 `grants`），已在 `generate_handler!` 注册，不占采集标记；库忙时返回“数据库正忙，请稍后再试”；`src/types.ts` 加 `TraceProject`；`grants.rs`、`IngestState::swap_lock` 的 `allow(dead_code)` 已移除。测试覆盖：列出与设置往返、不认识的项目与空路径给中文错误且不改授权、普通采集占着标记时设置成功、换库锁被占着时命令等待、忙错误转中文、字段名与 `types.ts` 逐个核对且两个命令已注册。改坏复核（均恢复并逐字节核对）：不取换库锁 → 1 个失败；忙错误不转中文 → 1 个；漏注册命令 → 1 个；前端字段名不一致 → 1 个；设置授权被忽略 → 4 个 | 这一步的测试与实现一起写（命令只是薄包装），没有先红再绿，靠上面的改坏复核确认测试有效；没有从前端实际触发（界面留给 N8） |
 | 3.3 | 脚本比对文档与代码；`node .claude/skills/vr-onboard/scripts/manifest.mjs verify` | `trace-schema.md` 加“项目授权（N6）”一节（授权表、升级、重建带授权与对账、换库锁、降级 SQL、残留表的恢复办法、授权查询层的约定、`access` 是 N7 唯一入口、对 N7 的连接约束、相关度旁路、复制轮次与子 agent 会话归属），并改了版本号和查询接口的可见性说明；`architecture.md` 加 `grants.rs`、`access.rs`、两个命令；`domain-model.md` 加“项目授权”“授权查询层”两条术语。脚本比对：文档里的降级 SQL 与代码常量 `DOWNGRADE_V3_TO_V2` 逐行一致、表约束写法与 `SCHEMA_V3` 一致、文档里提到的函数名在代码里都存在；`manifest verify` 通过（没有改受管文件） | `project.md`、`tauri-backend.md` 里的命令数、测试数留到阶段 6 经用户审阅后更新 |
 | 3.2 | 不设环境变量运行；`CODETRAIL_SMOKE=1 cargo test --release … smoke_search_real_sessions -- --ignored --nocapture`（用户 2026-12-14 同意修改这个冒烟） | 不设环境变量时仍被忽略；设了之后通过（临时库，约 34 千个检索单元、44 个项目全部授权）。授权层与不带授权的耗时（毫秒，各取预热后三次的中位数）：`error` 1104 / 769，`function` 249 / 245，`.rs` 150 / 400，`src/` 523 / 650，`cargo test` 195 / 186，`错误 信息` 4154 / 2884，`报错` 4375 / 3087，`密钥` 2406 / 3784，`fn` 3065 / 3209，结构化查询 1059 / 1093（前者不带授权，后者授权层）。每条的第一页命中数两者相同（20） | 授权层没有慢一个数量级；两者差异在 0.7 到 2.7 倍之间且方向不一致，是噪声：这台机器当时负载很高（同一次运行里迁移用了 487 秒，上次是 34–84 秒，整个测试 2518 秒）。短词查询本身慢（几秒）是 N5b 已知的行为，与授权无关。结论：授权条件不是瓶颈，不回设计 |
+
+## 规格一致性（阶段 5，2026-12-14）
+
+对照 `tasks.md`（10/10 已打勾，每项有通过记录）、两份规格变更和代码，逐个场景找对应的测试；这一步只核对测试是否存在，不代替运行。
+
+| 规格 | 场景 → 测试 |
+|---|---|
+| project-access | 新出现的项目默认关闭 → `grants::new_projects_are_listed_as_unauthorized`；开启授权 → `grant_persists_across_reopen_and_revoke_removes_it`；重复开启 → `granting_twice_is_idempotent_and_keeps_the_first_time`；撤销授权 → 同上加 `revoking_an_unauthorized_project_is_a_no_op`、`revoking_one_project_keeps_the_others`；不认识的项目、空路径 → `unknown_and_empty_paths_are_rejected_without_leaving_a_row`；路径写法不同 → `differently_written_paths_are_different_projects`；列表内容 → `list_has_counts_last_activity_order_and_skips_unattributed_sessions`；会话已清理的已授权项目 → `authorized_project_without_sessions_stays_listed_and_revocable` |
+| project-access（查询） | 只返回已授权的项目、授权之后看得到、撤销立即生效 → `access::search_and_list_return_only_authorized_projects_and_follow_grants`；按未授权的项目过滤、不存在的项目、已授权项目里没有命中 → `unauthorized_and_unknown_projects_give_the_same_error_but_an_authorized_miss_is_empty`；没有项目路径的会话 → `sessions_without_a_project_never_appear`；与不带授权的查询一致、差别恰好是未归属会话 → `scoped_queries_match_unscoped_ones_except_for_unattributed_sessions`；按文件过滤 → `file_filter_does_not_reach_unauthorized_projects`；翻页 → `paging_skips_unauthorized_rows_without_gaps_or_leaks`；路径写法变体 → `path_variants_of_an_authorized_project_are_unauthorized`；授权表读不出来 → `scoped_queries_fail_without_the_grant_table`、`a_missing_grant_table_is_an_error_not_an_open_door`；复制来的轮次 → `a_copy_of_an_unauthorized_turn_is_not_visible_through_an_authorized_project` |
+| project-access（其余） | 列出已授权的项目（只有已授权的、没有授权）→ `only_authorized_projects_are_listed_and_unauthorized_paths_never_appear`、`no_grants_means_an_empty_list`；搜密钥原文 → `ingest::scoped_queries_never_return_secrets`；列出与设置、不认识的项目、采集进行中设置授权、重建换库期间设置授权 → `project_access_tests::list_and_set_round_trip`、`unknown_project_gives_a_chinese_error_and_changes_nothing`、`granting_works_while_an_ingest_is_running`、`commands_wait_for_the_swap_lock` |
+| trace-store | 首次采集建库、第 1 版的库、第 2 版的库、迁移失败、两个连接同时打开旧库、库的版本比应用新 → `schema::new_db_has_an_empty_project_access_table`、`v1_database_is_migrated_through_to_v3`、`v2_database_is_migrated_to_v3_without_touching_content`、`failed_v3_migration_leaves_the_v2_database_untouched`、`v1_database_stops_at_v2_when_the_last_step_fails`、`concurrent_opens_of_an_old_database_both_succeed`、`newer_db_version_is_refused_without_changes`；重建 → `ingest::rebuild_reproduces_the_same_content`、`rebuild_keeps_grants_including_projects_without_sessions`、`grants_revoked_or_added_during_rebuild_are_reconciled_after_the_swap`、`unreadable_backup_clears_all_grants_but_the_rebuild_succeeds`、`rebuild_fails_and_keeps_the_old_database_when_grants_cannot_be_read` 与 `…_written`、`failed_rebuild_keeps_the_old_database`、`interrupted_swap_is_restored_before_rebuild`、`rebuild_drops_sessions_whose_source_is_gone` |
+
+结论：没有 CRITICAL。WARNING（1）：“没有项目路径的子 agent 会话”场景与“没有项目路径的会话”共用 `project_path IS NULL` 这一条代码路径，没有单独造一个带父会话的子 agent 夹具；两者在查询层没有区别，所以没有另写测试。
+
+## 六类验证（阶段 5，2026-12-14，HEAD 3a6e3ab）
+
+| 类别 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `cargo clippy …`（含 `--all-targets`）、`cargo check …`、`npm run lint` | clippy 主目标 7、测试目标 23（7 个重复），与基线相同，位置都在 `main.rs`、`security.rs`（历史遗留）；`cargo check` 通过；lint 无报错 |
+| 单元与集成 | `cargo test …`、`npm test` | 后端 294 通过、0 失败、3 忽略（三个冒烟，需 `CODETRAIL_SMOKE=1`）；前端 27 通过 |
+| 兼容性回归 | N2、N5b 既有测试（采集、有效份、重建、迁移、检索） | 全部仍通过；N5b 的 `search`、`list` 行为和测试不变，只是可见性收窄 |
+| 构建 | `npm run build`（`tsconfig.tsbuildinfo` 已恢复） | 通过 |
+| 端到端 | 冒烟（任务 3.2，release，真实会话目录的临时库） | 通过，数字见 3.2 |
+| 性能与安全 | 冒烟耗时对比；每个任务的改坏复核；独立安全审查（见下） | 授权层不是瓶颈；审查结果待填 |
+
+新增失败：无。
