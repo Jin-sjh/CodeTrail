@@ -20,3 +20,66 @@
 | 3.4 | `cargo test … mcp::tests`（先放桩、再实现）；改坏复核；全量 `cargo test`；`cargo clippy --all-targets` | 放桩时新增 14 个测试里 12 个失败（两个“未授权错误相同”的测试在桩下也通过，因为桩对所有调用返回同一句话，靠改坏复核证明）；实现后加 3 个补充测试，`mcp::tests` 31 个全部通过；全量 365 通过（库 365、主程序 39，另有两组 0 个）、0 失败、3 忽略；clippy 非测试 7、测试 23，与基线相同 | 夹具新增 `add_big`（项目 big：会话 h1 共 14 个轮次，轮次 0 有 50 个动作，轮次 1 到 12 各 1 400 字符的文本，轮次 13 的文本和动作输入输出全是需要转义的字符；会话标识都是 d1 的两个来源文件）和 `add_edge`（f1：一个动作触达 20 个各 600 字符的文件；g1：轮次序号 0、5、9、10、11，每轮约 2 900 字符；l1：项目路径 2 000 字符）。覆盖：`file_history` 默认只含没出错的写入、从新到旧、每条带来源/会话/来源文件/行号/时间；`modified_only`、`include_failed` 各自生效；没命中时说明“路径按库里存的原样精确匹配”（大小写、`./`、反斜杠都不命中）；未授权、不存在、空串、没有项目路径的标识给同一个错误且不含路径；参数错误点名参数；分页读完不重复，别的查询的游标和跨工具的游标被拒。`read_session` 读完等于全部有效轮次，会话头只有白名单字段（库里的分支名、父会话不出现）；每轮最多 8 个动作，50 个动作时 `actions_omitted` 为 42；14 个长轮次在 20、5、1 三种每页轮次数下读完不重复不遗漏，每次响应都不超过 8 000 字符（`call` 辅助函数对每个响应断言）；转义密集的内容被缩短并标 `truncated`；超长字段带“原文共 N 字符”；标识重复要求 `source_path`，给了就读对应文件；翻页期间同标识的第二个文件出现，带游标的下一页仍读原文件，没有游标的新查询才报歧义；轮次序号不连续时分页不重复；一个轮次太大时短字段也逐级收缩；会话头很大时给页内容留足空间；未授权、不存在、没有项目路径、来源不符的会话给同一个错误。改坏复核被抓到：游标不带 `source_path`（1）、动作数不限（4）、会话头多给字段（1）、字段不收缩（3）、`modified_only` 默认 false（2）、`include_failed` 默认 true（2）、忽略 `source_path` 参数（1）、没命中不给说明（1）、歧义不映射（3）、不校验 `source`（1）。第一轮有 3 个没被抓到，补 3 个测试后被抓到：短字段不收缩（动作触达 20 个长文件名）、下一页起点按已放入条数推而不是按下一个轮次序号（序号不连续）、预留空间不含会话头（2 000 字符的项目路径）。1 个判定为等价：`file_history` 条目不随收缩级数缩短——每个条目最多约 2 000 字符，第一条在最低收缩级数下也放得进，收缩分支不可达，保留只是和其他工具一致。发现并修掉：`AmbiguousSession` 原文案没有 `source_path` 这个参数名，工具层改写成明确要求补 `source_path`。**偏离任务清单**：清单里“含虚构密钥的夹具经五个工具读出都没有明文”在这里测不了——夹具是直接写库的，不经采集脱敏；改到 3.5，用 `ingest_root` 真正采集带虚构密钥的夹具来验证。已知限制：`read_session` 的来源文件路径本身不截断（游标和响应里原样出现），路径异常长（数千字符）时预留空间按 3 倍估算，没有为此再加测试 |
 | 3.5 | `cargo test … --test mcp_pipe --test mcp_panic`（先放桩二进制、再实现）；改坏复核；全量 `cargo test`；`cargo clippy --all-targets` | 放桩（二进制 `main` 为空）时 10 个管道测试全部在“10 秒内没有收到响应”上失败；实现后 `mcp_pipe` 12 个、`mcp_panic` 2 个全部通过；全量库 365、主程序 39、`mcp_panic` 2、`mcp_pipe` 12，0 失败、3 忽略；clippy 非测试 7、测试 23，与基线相同，新增的集成测试没有警告 | `codetrail-mcp [--db <路径>]` 在库的 `mcp::run`：不认识的参数、`--db` 缺值或重复写用法到标准错误、退出码 2；输入结束 0；写失败安静退出（1）；日志只写标准错误，只有版本号和“已启动”，不含路径。**夹具偏离清单**：不在 `tests/fixtures/` 放静态文件，会话文件在测试里生成（虚构内容，含虚构密钥、两个项目、一个 12 轮的长会话、不同目录下同名的两个文件），再用 `ingest_root` 和 `set_project_access` 建库；来源只有 Claude Code，因为 Cursor 采集（N4）还没做，所以总场景步骤 3（两个来源改同一个文件）仍无法在 N7 通过。覆盖：旧代握手加 `tools/list`、新代无握手的 `tools/list`、通知之后紧跟 `ping`、非法输入后继续服务且标准输出每行都是协议消息、输入结束 0、未知参数 2；总场景：授权 X 后活动和文件历史带来源/会话/时间、未授权 Y 被拒、撤销 X 后下一次调用立即被拒；含密钥的夹具经五个工具读出无明文（先断言来源文件含密钥、读出含“已遮蔽”）；长会话逐页读完且每页不超 8 000 字符、标识重复要求 `source_path`；缺库返回明确错误、路径下没有创建任何文件或目录、日志不含路径；跑五个工具各 3 次后主库文件逐字节不变；应用持有写连接且改动留在 WAL 里时能读到已提交的授权、没有 `-wal` 时也能读；客户端不再读标准输出时安静退出；库文件在调用之间可被改名（Windows 有打开句柄时改名会失败；别的平台上这个断言总成立，起不到检查作用）；panic 钩子用测试程序自己再启动一次（环境变量）的子进程读标准错误，只有固定文案、没有 panic 内容，工具 panic 变成 `isError`。改坏复核被抓到：标准输出多打一行日志（多个测试）、`--db` 被忽略（改成指向不存在的路径，多个测试）、连接不关闭（1，库文件改名那条）、panic 钩子打印内容（1）、未知参数退出码 1（1）、输入结束退出码非 0（5）、写失败时 panic（1）。**发现的已有问题 I-008**：虚构密钥紧跟全角逗号时入库遮蔽不生效，原文会被搜索和读取返回；已记入 `issues.md`，没有改遮蔽规则，夹具里密钥后面改成空格。`source_path` 会把本机的完整文件路径交给 agent，设计上为了引用，阶段 5 复查。未覆盖：Windows 以外的“连接不关闭”检查、`ping`/`server/discover` 与真实客户端的互通（需用户核对） |
 | 3.6 | 对照官方文档；本机跑文档里的命令；脚本比对文档与 `tools/list`；`manifest verify` | 见右列。`cargo build --release --bin codetrail-mcp` 成功（约 14 秒，依赖已缓存）；用该产物走管道发 `initialize`、`tools/list`、对不存在的库调 `list_projects`：返回五个工具，库不存在时给“还没有本地库，请先打开 CodeTrail 完成一次采集”，退出码 0，指定路径下没有创建任何文件或目录；`--bogus` 退出码 2、用法在标准错误、标准输出为空；脚本比对 `docs/mcp-setup.md` 的工具表和 `tools/list`：工具名一致、每个工具的参数都写在文档里、必填项一致、文档没有多写参数；`manifest verify` 通过（没有改受管文件） | **官方文档核对（2026-12-14，读取 code.claude.com/docs/en/mcp，页上没有发布日期）**：`claude mcp add [options] <name> -- <command> [args...]`，`--` 之前是 Claude 的选项（`--transport`、`--env`、`--scope`），之后原样传给服务；`--scope` 为 `local`（默认）、`project`（写 `.mcp.json`）、`user`；`claude mcp list`、`claude mcp get <name>`、`claude mcp remove <name>`；输出：超过 10 000 token 在记录视图里警告，`MAX_MCP_OUTPUT_TOKENS` 可调、默认上限 25 000 token（我们的 8 000 字符远低于）。页上**没有**项目级 `.mcp.json` 的 stdio 示例（只有 HTTP 示例和插件里的 `command`/`args`/`env` 示例），文档里的 stdio `.mcp.json` 是按该键名写的，未对照官方示例；首次使用要批准项目级服务器的说法来自抓取摘要，没有原文。**Cursor 没有核对**：cursor.com 的文档页返回 308 重定向到另一个域名，没有跟随，`~/.cursor/mcp.json`、`.cursor/mcp.json`、`mcpServers`/`command`/`args` 是按通用格式写的，文档里已写明未核实，需要用户用真实 Cursor 确认。**文档里没有实际跑过的一条**：开发者工具里的 `window.__TAURI_INTERNALS__.invoke('set_project_mcp_access', …)`（需要启动桌面应用并操作本机的库，按规则不做），文档里已写明。`architecture.md` 新增“MCP 程序（N7，v2）”一节和一条兼容约束，`domain-model.md` 新增“MCP 工具与游标（N7）”一节，都是新增段落、没有改已有内容（脚本断言每处恰好匹配一次）。规则文件（`project.md`、`tauri-backend.md`）没有改，留到阶段 6 |
+
+## 规格一致性
+
+2026-12-14，对照 `tasks.md`、两份增量规格（`specs/mcp-server`、`specs/project-access`）、`design.md` 和代码。这一步只读文件、不运行测试，通过不等于验收通过。
+
+### Verification Report: add-mcp-server
+
+| Dimension | Status |
+|---|---|
+| Completeness | 12/12 任务已完成；10 个 ADDED 需求（`mcp-server` 7 个、`project-access` 3 个）都能在代码里找到；没有 MODIFIED、REMOVED、RENAMED |
+| Correctness | 10/10 需求有实现；场景覆盖 1 处部分未覆盖、1 处只在底层覆盖（见下） |
+| Coherence | 设计决策 D1–D9 基本遵循；文档与规格各有小出入（见下） |
+
+#### CRITICAL
+
+无。
+
+#### WARNING
+
+1. **场景未完全覆盖：`mcp-server` 的“项目列表分页”（已授权项目很多、路径很长）。** `list_projects` 的测试用 27 个短路径验证了分页读完不重复，没有路径很长的情况；路径超长时每页不超过上限靠 `truncate` 加 `fit_page` 的收缩，只在 `read_session` 的长项目路径用例（`tools_tests.rs` 的 `read_session_leaves_room_for_a_long_session_header`）里间接验证过。建议在 `src-tauri/src/mcp/tests/tools_tests.rs` 的 `list_projects_pages_through_everything_without_repeats`（约第 70 行）旁加一个用 600 字符路径的项目的用例，断言每页不超过 8 000 字符、读完是全部项目。
+
+#### SUGGESTION
+
+1. **“空文件”场景只在底层覆盖。** `mcp-server` 的“空文件”（0 字节的库文件，工具返回“不是本应用的库”、文件不变）由 `store/access.rs` 的测试覆盖，工具层的 `a_missing_or_unusable_database_gives_a_clear_error_and_creates_nothing`（`tools_tests.rs:252`）只测了缺库、`.bak`、版本不对。建议在同一个测试里加一个 0 字节文件的断言。
+2. **规格措辞与实现有细微出入：“`ping` 返回空结果”。** 旧代返回 `{}`；新代返回带 `resultType` 和服务信息的结果（`protocol.rs:176` 的 `shape(modern, json!({}))`），这是 3.2 里记录过的决定（官方页没有 `ping` 的定义）。阶段 6 同步规格时把这条改成“旧代返回空结果，新代另带 `resultType` 和服务信息”。
+3. **规格里有一句重复**：“长度上限与分页”需求里“逐页读完不重复或遗漏”出现了两次（一次限定了静态库）。同步时合并成一句。
+4. **设计 D1 的源码白名单描述需要补一句。** 实现里扫描跳过名为 `tests` 的目录（测试夹具要写库），并有测试保证只跳过这一种目录、`mod tests;` 前必须有 `#[cfg(test)]`；`access` 重新导出检索类型。已记在 3.3 的验证记录里，阶段 6 把它补进 `design.md` 或知识沉淀。
+
+#### Not verified
+
+- 与真实 Claude Code、Cursor 的互通、新代协议的 `ping` 和 `server/discover` 在真实客户端上的行为、macOS 安装包是否带上第二个二进制：需要用户在真实环境确认（已在 3.2、3.6 记录）。
+- Cursor 配置格式没有对照官方文档（页面重定向到别的域名，未跟随）。
+
+#### Assessment
+
+没有 CRITICAL。1 个 WARNING、4 个 SUGGESTION；WARNING 打算在阶段 5 补测试修复。上面“Not verified”的项目需要用户在真实客户端确认，不能算已就绪。
+
+## 六类验证
+
+对照基线（1.1：库 298 通过 / 3 忽略，主程序 39，前端 27，clippy 非测试 7、测试 23）。
+
+| 类别 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `cargo clippy --all-targets`；`npm run lint` | clippy 非测试 7、测试 23，与基线相同，没有新增；lint 无错误 |
+| 单元 | `cargo test` | 库 369 通过（基线 298，新增 71）、主程序 39、3 忽略、0 失败 |
+| 集成 | `cargo test --test mcp_pipe --test mcp_panic` | 管道 12 通过、panic 钩子 2 通过 |
+| 兼容性回归 | `npm test`；`npm run build`；`cargo build --release --bin codetrail-mcp` | 前端 27 通过；构建成功（`tsconfig.tsbuildinfo` 已恢复）；桌面应用的命令、事件、页面没有改动，`main.rs` 只改了模块引用 |
+| 端到端 | 真实二进制经管道的总场景（`mcp_pipe`）；3.6 里用发布版二进制发 `tools/list` | 通过；与真实 Claude Code、Cursor 的互通未做，需用户确认 |
+| 性能与安全 | 独立安全评审（见下）；响应长度和资源 | 评审没有发现越权读取或对主库的写入；长度上限的两处缺口已修；单个请求的 CPU 耗尽（评审 F6）未证实、未处理 |
+
+## 审查
+
+范围：5f50e34..HEAD。独立评审由一个全新上下文的子代理做，只读仓库，只用它在临时目录里造的虚构数据（用库的 `ingest_root`、`set_project_access` 建库，经真实的二进制对话），没有读用户的真实数据。逐条核实后处理如下。
+
+| 编号 | 严重程度 | 发现 | 核实 | 处理 |
+|---|---|---|---|---|
+| F1 | 低 | `tool_name`（活动和搜索条目）、`read_session` 的会话头（`session_id`、`project_path`）和顶层 `source_path` 没有截断：50 000 字符的工具名让响应 50 379 字符，30 000 字符的项目路径让 `read_session` 响应 30 597 字符，8 000 字符上限和 500 字符字段上限被绕过 | 属实（读代码确认） | 已修：这几个字段都按 500 字符截断（会话头带 `header_truncated`，`source_path` 带 `source_path_truncated`）；来源路径超过 500 字符时不放进游标，避免十六进制把响应撑大（代价：这种会话标识重复时翻页要自己带 `source_path`，路径本身被截断所以带不了，属于极端情况，已知限制）。新增 `huge_tool_names_ids_and_paths_cannot_push_a_response_over_the_budget`；改坏复核：`tool_name` 不截断、会话头标识不截断、会话头项目路径不截断、来源路径不截断、游标总带来源路径，各被抓到。第一版测试没抓到前两个和最后一个（超长条目不在第一页、标识不够长、没有翻页），已加强 |
+| F2 | 低（纵深防御） | `mcp/guard.rs` 逐行匹配，能被多行的 `use`、`store ::grants`、`use … as`、`prepare_cached`、`pragma_query_value`、`unchecked_transaction`、`Connection as C; C::open`、多行的 `rusqlite` 导入、`#[path]`、宏、`trace::`、`security::`、`std::fs`、`std::process` 绕过；运行时没有漏洞（连接只读加 `query_only`），但守卫是 `grants`、`ingest` 等 `pub` 项唯一的拦截 | 属实（读代码确认，评审也用复制的守卫实测） | 已修：匹配前先把源码规整成一行（去整行注释、合并空白、去掉标点旁的空格），括号列表按深度切分；`crate::`、`code_trail_lib::` 后面只允许 `store`、`mcp`；禁止列表扩到 `.execute*`、`.prepare*`、`.pragma*`、`.transaction`、`.unchecked_transaction`、`.backup`、`.load_extension`、`Connection as`、`rusqlite as`、`#[path`、`macro_rules`、`extern crate`、`std::fs`、`std::net`、`std::os`、`Command::new`、`include_*!`；新增两个测试（评审给的 21 种写法都要报出、普通写法不误报）。改坏复核：不规整、括号不分层各被抓到。仍是文本匹配，不是语法分析：宏展开出来的路径、`syn` 级别的检查没有做 |
+| F3 | 信息 | 只读打开 WAL 模式的库会在库旁留下 `trace.db-shm`、空的 `trace.db-wal`，主库文件不变；设计里说文档会提这一点 | 属实 | 已修：`docs/mcp-setup.md` 加一句 |
+| F4 | 信息（设计固有） | 授权按会话算：项目路径取第一个有路径的消息，一个会话里后面换到别的目录的内容仍显示在先到的项目下；从别的项目复制来的轮次在原始会话不在库里时会显示在已授权的会话里 | 属实，评审实测 | 不改代码（归属规则是 N2 的设计）；`docs/mcp-setup.md` 加一句说明 |
+| F5 | 信息（设计如此） | `source_path` 是本机的绝对路径（含系统用户名），游标里是它的十六进制 | 属实 | 设计如此（用于引用出处，只对已授权的会话），文档已写；不处理 |
+| F6 | 信息（未证实） | 只含 2 个字符以内的关键词的查询会对全部检索单元做 `instr(lower(...))`，最多 8 个词，单线程、没有超时；评审没建大库，规模下的耗时没有证实 | 未证实 | 不处理，记在这里；N7 的用法是本机单用户 |
+| — | — | 评审另外列了试过没有问题的方向：未授权项目对五个工具、没有项目路径的会话、项目参数变体、检索语法与注入、标识重复、混合项目路径、伪造游标（重算校验和）、复制与非有效份轮次、撤销立即生效、SQL 注入/ATTACH/PRAGMA/`load_extension`、坏的 `--db`、协议滥用（超深嵌套、超长 id、NUL、代理对）、整数溢出、`src/mcp` 之外的改动 | — | 评审的结论：没有越权读取，没有对主库的写入 |

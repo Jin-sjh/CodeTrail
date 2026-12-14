@@ -258,10 +258,19 @@ impl Tools {
             }
             None => (None, false),
         };
+        let (header_session_id, cut_id) = truncate(&session.session_id, SHORT_CHARS);
+        let (header_project, cut_project) = match &session.project_path {
+            Some(p) => {
+                let (text, cut) = truncate(p, SHORT_CHARS);
+                (Some(text), cut)
+            }
+            None => (None, false),
+        };
         let header = json!({
             "source": session.source,
-            "session_id": session.session_id,
-            "project_path": session.project_path,
+            "session_id": header_session_id,
+            "project_path": header_project,
+            "header_truncated": cut_id || cut_project,
             "title": title,
             "title_truncated": cut_title,
             "started_at": session.started_at_ms.map(format_time),
@@ -270,14 +279,17 @@ impl Tools {
             "ended_at_ms": session.ended_at_ms,
         });
         // 页外的部分：会话头、来源文件、游标（十六进制，长度翻倍）
-        let overhead = RESPONSE_OVERHEAD + json_chars(&header) + 3 * read.source_path.chars().count() + 100;
+        // 来源文件路径超过短字段上限时只显示截断的部分，也不放进游标（游标里的十六进制会把响应撑大）
+        let (shown_path, cut_path) = truncate(&read.source_path, SHORT_CHARS);
+        let cursor_path = if cut_path { None } else { Some(read.source_path.as_str()) };
+        let overhead = RESPONSE_OVERHEAD + json_chars(&header) + 3 * shown_path.chars().count() + 100;
         let render = |t: &TurnRead, level: u32| render_turn(t, level);
         let placed = fit_page(&read.turns, overhead, MAX_RESPONSE_CHARS, render);
         let consumed = placed.len();
         let next = if consumed < read.turns.len() { Some(read.turns[consumed].turn_index) } else { read.next_turn };
-        let mut payload = json!({ "session": header, "source_path": read.source_path, "turns": placed });
+        let mut payload = json!({ "session": header, "source_path": shown_path, "source_path_truncated": cut_path, "turns": placed });
         if let Some(n) = next {
-            payload["next_cursor"] = json!(encode_cursor(fp, n, Some(&read.source_path)));
+            payload["next_cursor"] = json!(encode_cursor(fp, n, cursor_path));
         }
         Ok(payload)
     }
@@ -287,19 +299,26 @@ fn hit_item(h: &SearchHit, level: u32) -> Value {
     let (summary, cut_summary) = truncate(&h.snippet, FIELD_CHARS >> level);
     let (path, cut_path) = truncate(&h.source_path, SHORT_CHARS >> level);
     let (session, cut_session) = truncate(&h.session_id, SHORT_CHARS >> level);
+    let (tool_name, cut_tool) = match &h.tool_name {
+        Some(n) => {
+            let (text, cut) = truncate(n, SHORT_CHARS >> level);
+            (Some(text), cut)
+        }
+        None => (None, false),
+    };
     json!({
         "kind": h.kind,
         "source": h.source,
         "session_id": session,
         "time": h.time_ms.map(format_time),
         "time_ms": h.time_ms,
-        "tool_name": h.tool_name,
+        "tool_name": tool_name,
         "source_path": path,
         "source_line": h.source_line,
         "turn_index": h.turn_index,
         "action_index": h.action_index,
         "summary": summary,
-        "truncated": cut_summary || cut_path || cut_session,
+        "truncated": cut_summary || cut_path || cut_session || cut_tool,
     })
 }
 

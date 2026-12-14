@@ -126,3 +126,25 @@ pub fn add_edge(db: &std::path::Path) {
     sync(&mut conn);
     conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [&long]).unwrap();
 }
+
+/// 超长的工具名、会话标识、项目路径、来源文件路径（评审发现这几个字段原来没有截断）。
+pub fn huge_project() -> String {
+    format!("/p/{}", "H".repeat(30_000))
+}
+
+pub fn add_huge(db: &std::path::Path) {
+    let mut conn = writable(db);
+    let project = huge_project();
+    let path = format!("{}.jsonl", "q".repeat(5_000));
+    let s = add_session(&conn, &path, "claude_code", &project);
+    let id = "i".repeat(9_000);
+    conn.execute("UPDATE sessions SET source_session_id = ?2 WHERE id = ?1", rusqlite::params![s, id]).unwrap();
+    let t = add_turn(&conn, s, 0, 1, Some(DAY), "hugeword 的一轮", true);
+    add_action(&conn, t, 0, 2, Some(DAY), &"T".repeat(50_000), "{}", "hugeword", &["src/h.rs"]);
+    for idx in 1..=8 {
+        let t = add_turn(&conn, s, idx, 10 + idx, Some(DAY + idx), &format!("大轮次{idx} {}", "x".repeat(1400)), true);
+        conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t, "y".repeat(1400)]).unwrap();
+    }
+    sync(&mut conn);
+    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [&project]).unwrap();
+}

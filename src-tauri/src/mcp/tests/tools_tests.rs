@@ -264,6 +264,40 @@ fn a_missing_or_unusable_database_gives_a_clear_error_and_creates_nothing() {
     std::fs::remove_file(&bak).unwrap();
     fixture::writable(&db).execute_batch("PRAGMA user_version = 2").unwrap();
     assert!(err(&tools2, "list_projects", json!({})).contains("版本"));
+
+    let (_d3, db3, tools3) = setup("tl_empty_file");
+    std::fs::write(&db3, b"").unwrap();
+    assert!(err(&tools3, "list_projects", json!({})).contains("不是 CodeTrail 的本地库"));
+    assert_eq!(std::fs::metadata(&db3).unwrap().len(), 0, "空文件不变");
+}
+
+#[test]
+fn list_projects_with_very_long_paths_stays_within_the_budget_and_pages_to_the_end() {
+    let (_d, db, tools) = setup("tl_projects_long");
+    {
+        let conn = fixture::writable(&db);
+        for i in 0..30 {
+            conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [format!("/p/long{i:02}{}", "p".repeat(600))]).unwrap();
+        }
+    }
+    let mut count = 0;
+    let mut cursor: Option<String> = None;
+    for round in 0.. {
+        assert!(round < 40, "游标没有推进");
+        let args = match &cursor {
+            Some(c) => json!({ "limit": 20, "cursor": c }),
+            None => json!({ "limit": 20 }),
+        };
+        let v = ok(&tools, "list_projects", args);
+        let page = v["projects"].as_array().unwrap();
+        assert!(!page.is_empty());
+        count += page.len();
+        match v["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(count, 32, "alpha、empty 加 30 个长路径项目");
 }
 
 #[test]
@@ -408,7 +442,7 @@ fn read_session_reads_every_valid_turn_with_a_whitelisted_header() {
     fixture::writable(&db).execute("UPDATE sessions SET git_branch = 'secret-branch', parent_session_id = 'p-secret' WHERE source_session_id = 'a1'", []).unwrap();
     let v = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": "a1" }));
     let keys: std::collections::BTreeSet<&str> = v["session"].as_object().unwrap().keys().map(String::as_str).collect();
-    let allowed: std::collections::BTreeSet<&str> = ["source", "session_id", "project_path", "title", "title_truncated", "started_at", "started_at_ms", "ended_at", "ended_at_ms"].into_iter().collect();
+    let allowed: std::collections::BTreeSet<&str> = ["source", "session_id", "project_path", "title", "title_truncated", "header_truncated", "started_at", "started_at_ms", "ended_at", "ended_at_ms"].into_iter().collect();
     assert!(keys.is_subset(&allowed), "多出字段: {keys:?}");
     assert!(!v.to_string().contains("secret-branch") && !v.to_string().contains("p-secret"));
     assert_eq!(v["session"]["session_id"], json!("a1"));
@@ -553,4 +587,41 @@ fn read_session_leaves_room_for_a_long_session_header() {
     fixture::add_edge(&db);
     let turns = read_all(&tools, json!({ "source": "claude_code", "session_id": "l1" }), 20);
     assert_eq!(turns.len(), 4);
+}
+
+#[test]
+fn huge_tool_names_ids_and_paths_cannot_push_a_response_over_the_budget() {
+    let (_d, db, tools) = setup("tl_huge");
+    fixture::add_huge(&db);
+    let project = fixture::huge_project();
+    // `call` 对每个响应断言不超过 8 000 字符
+    let v = ok(&tools, "search", json!({ "query": "hugeword" }));
+    assert!(!v["items"].as_array().unwrap().is_empty());
+    for item in v["items"].as_array().unwrap() {
+        assert!(item["tool_name"].is_null() || item["tool_name"].as_str().unwrap().chars().count() < 600, "{item}");
+    }
+    // 逐页走完：超长工具名的那一条可能不在第一页
+    let mut action_seen = false;
+    let mut cursor: Option<String> = None;
+    for round in 0.. {
+        assert!(round < 30, "游标没有推进");
+        let mut args = json!({ "project": project, "kinds": "both" });
+        if let Some(c) = &cursor {
+            args["cursor"] = json!(c);
+        }
+        let acts = ok(&tools, "project_activity", args);
+        action_seen |= acts["items"].as_array().unwrap().iter().any(|i| i["kind"] == json!("action"));
+        match acts["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    assert!(action_seen, "超长工具名的动作也要能读到");
+    let fh = ok(&tools, "file_history", json!({ "project": project, "file": "src/h.rs" }));
+    assert_eq!(fh["touches"].as_array().unwrap().len(), 1);
+    let id = "i".repeat(9_000);
+    let rs = ok(&tools, "read_session", json!({ "source": "claude_code", "session_id": id }));
+    assert_eq!(rs["source_path_truncated"], json!(true));
+    assert_eq!(rs["session"]["header_truncated"], json!(true));
+    assert!(rs["next_cursor"].is_string(), "9 个大轮次放不进一页，游标不能因为超长的来源路径而撑爆响应");
 }
