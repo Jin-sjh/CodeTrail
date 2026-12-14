@@ -45,8 +45,14 @@ pub fn list_authorized_projects(conn: &Connection) -> Result<Vec<AuthorizedProje
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// 授权后的关键词检索（design D4）：只返回已授权项目的轮次和动作。参数、结果与 `store::search::search` 相同。
+/// 授权后的关键词检索（design D4）：只返回已授权项目的轮次和动作。参数、结果与 `store::search::search` 相同，
+/// 唯一的差别：`Relevance` 按 `Newest` 处理。bm25 相关度用的是全库词频，未授权内容会改变已授权结果的相对顺序
+/// （安全审查 F3 复现过），所以授权层不提供相关度排序。
 pub fn search(conn: &Connection, text: &str, filter: &SearchFilter, order: SearchOrder, page: Page) -> Result<SearchPage, StoreError> {
+    let order = match order {
+        SearchOrder::Relevance => SearchOrder::Newest,
+        other => other,
+    };
     scoped(conn, filter, |c| search_in(c, text, filter, order, page, Scope::Authorized))
 }
 
@@ -258,6 +264,29 @@ mod tests {
         assert!(texts(&raw).contains("没有项目的会话"));
     }
 
+    // 审查 F3：授权层的结果顺序不受未授权内容影响（不用全库词频的 bm25）
+    #[test]
+    fn result_order_does_not_depend_on_unauthorized_content() {
+        let dir = TempDir::new("access_no_bm25_side_channel");
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let x = add_session(&conn, "x.jsonl", "claude_code", "/p/x");
+        let y = add_session(&conn, "y.jsonl", "claude_code", "/p/y");
+        add_turn(&conn, x, 0, 1, Some(100), "alphaword alphaword alphaword gammaword", true);
+        add_turn(&conn, x, 1, 2, Some(200), "alphaword gammaword gammaword gammaword", true);
+        sync(&mut conn);
+        set_project_access(&mut conn, "/p/x", true, 1).unwrap();
+        let ask = |conn: &Connection, order| labels(&search(conn, "alphaword gammaword", &word_filter(), order, first_page()).unwrap());
+        let before = ask(&conn, SearchOrder::Relevance);
+        for i in 0..30 {
+            add_turn(&conn, y, i, 10 + i, Some(300 + i), "gammaword gammaword", true);
+        }
+        sync(&mut conn);
+        let after = ask(&conn, SearchOrder::Relevance);
+        assert_eq!(before, after, "未授权内容不应改变已授权结果的顺序");
+        assert_eq!(after, ask(&conn, SearchOrder::Newest), "授权层的相关度排序按从新到旧");
+        assert_eq!(after, ["x.jsonl:turn:1", "x.jsonl:turn:0"]);
+    }
+
     // 「与不带授权的查询一致」「差别恰好是未归属会话」
     #[test]
     fn scoped_queries_match_unscoped_ones_except_for_unattributed_sessions() {
@@ -269,7 +298,9 @@ mod tests {
             for kinds in [UnitKinds::Both, UnitKinds::Turns, UnitKinds::Actions] {
                 let f = SearchFilter { kinds, ..Default::default() };
                 let s = labels(&search(&conn, "共同词", &f, order, first_page()).unwrap());
-                let u = labels(&unscoped::search(&conn, "共同词", &f, order, first_page()).unwrap());
+                // 授权层没有相关度排序：`Relevance` 与 `Newest` 一样
+                let u_order = if order == SearchOrder::Relevance { SearchOrder::Newest } else { order };
+                let u = labels(&unscoped::search(&conn, "共同词", &f, u_order, first_page()).unwrap());
                 let l = labels(&list(&conn, &f, order, first_page()).unwrap());
                 let ul = labels(&unscoped::list(&conn, &f, order, first_page()).unwrap());
                 let strip = |v: Vec<String>| v.into_iter().filter(|x| !unattributed(x)).collect::<Vec<_>>();

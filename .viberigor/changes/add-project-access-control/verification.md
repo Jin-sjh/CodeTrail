@@ -54,9 +54,9 @@
 | F1（C，窄窗口）重建在换库之后、对账之前被中断，新库留着已被撤销的授权，之后没有任何补救 | 审查者用测试复现；我核对代码确认成立（`restore_interrupted_swap` 只处理“库不在而备份在”）。已修：新增 `ingest::recover_swap`，库和备份同时存在时先对账再删备份；`ingest_root`（采集）和 `rebuild_inner` 开头都调用。新增 `a_crash_between_the_swap_and_the_reconcile_is_repaired_on_the_next_open`（钩子里 panic 模拟被结束）。改坏复核：采集前不补对账 → 失败；库和备份都在时不对账 → 失败 |
 | F2（W）两个命令在重建被中断、库只剩备份时用 `schema::open` 建出空库，授权丢失 | 成立。已修：`with_trace_db` 在换库锁内先调用 `recover_swap`。新增 `commands_restore_an_interrupted_rebuild_before_opening_the_database`、`recovery_restores_the_backup_with_its_grants_instead_of_creating_an_empty_database`。改坏复核：命令不先恢复 → 失败 |
 | F7（S）对账本身出错时没有清空新库授权 | 成立。已修：`reconcile_grants` 出错时尽力清空新库的授权并保留备份（下次打开再对账）。出错路径难以在测试里构造，没有单独的测试 |
-| F3（W）关键词检索的相关度（bm25）用全库词频，多词查询时未授权内容能翻转已授权结果的顺序 | 审查者复现。设计 D4 已承认为已知旁路，审查指出它能被 agent 直接问出来。**待用户决定**（见交付小结）：MCP 入口不用相关度排序，或保留并记为已知限制 |
+| F3（W）关键词检索的相关度（bm25）用全库词频，多词查询时未授权内容能翻转已授权结果的顺序 | 审查者复现，成立。用户 2026-12-14 决定：授权层不用相关度。已修：`access::search` 把 `Relevance` 按 `Newest` 处理；新增 `result_order_does_not_depend_on_unauthorized_content`（加 30 条未授权内容前后顺序不变，且等于 `Newest`）；改坏复核：把 `Relevance` 放回去 → 该测试失败。`scoped_queries_match_unscoped_ones…` 的对照改为与不带授权的 `Newest` 比。设计 D4、`trace-schema.md` 已同步 |
 | F4（S）`access::*` 不强制只读连接 | 与设计一致（只读打开方式是 N7 的任务，文档已写成约束）；记入 N7 的任务输入：提供 `access::open_readonly`，N7 只能用它 |
 | F5（S）前端没有 CSP，新命令可被 webview 脚本调用 | 现状不是这次引入的（所有命令都如此）；`dangerouslySetInnerHTML` 一处有转义、审查没有找到可利用的注入。记入 N8（授权界面）的输入：开启授权加用户确认，并评估 CSP；不在这次范围 |
 | F6（S）项目身份来自来源文件自报的 cwd | 已知限制（授权的是路径字符串，不是目录所有权），N5 规范化路径之前无法解决；已在文档的授权查询层一节写明键的语义，补一句提醒见交付小结 |
 
-修复之后：全量 297 通过、3 忽略（新增 3 个），clippy 7 / 23 同基线。
+修复之后：全量 298 通过、3 忽略（F1、F2 新增 3 个，F3 新增 1 个），clippy 7 / 23 同基线。
