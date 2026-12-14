@@ -24,3 +24,7 @@
 ## 验证
 
 改动后运行 `cargo check --manifest-path src-tauri/Cargo.toml`；涉及命令契约时再用 `npm run tauri dev` 从前端实际触发。后端有 243 个 Rust 测试（`main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`，`security.rs` 的 `tests` 与 `mask_tests`，`trace/` 下三个文件各自的 `tests`，`store/` 下各文件的 `tests`；文件符号链接用例在没有权限的 Windows 上会跳过，独占锁、库被打开时重建、重建时文件被锁的 3 个用例只在 Windows 上编译），改动后也运行 `cargo test --manifest-path src-tauri/Cargo.toml`；新增测试只用临时目录或 `src-tauri/tests/fixtures/` 下手写的虚构数据，不读取用户真实数据。例外只有三个经用户同意的冒烟测试：N1+N3 的 `trace::claude_code::tests::smoke_real_sessions`、N2 的 `store::ingest::tests::smoke_ingest_real_sessions` 和 N5b 的 `store::search::tests::smoke_search_real_sessions`（后两个把会话目录采集进临时库，跑完即删）。三者都标 `#[ignore]`，设 `CODETRAIL_SMOKE=1` 才读取本机会话目录，只输出数字，不进 CI。新增类似测试要先经用户同意。
+
+存储、索引类改动的真实数据冒烟，除了首次采集和没有变化的再采集，还要测“一个文件变了之后再采集”的耗时，并用 release 构建（`cargo test --release`）计时。数字不对劲时先拆开各步计时，确认瓶颈再改设计。N5b 的第一次冒烟测出变化过的文件每个单元多花约 16 ms，原因是没变的内容被重新写索引，不是阶段 2 以为的逐行删除。
+
+库表结构的某个版本号只要在任何提交里出现过，再改它的结构时就要升版本号，或者让 `schema::open` 识别并修复旧结构；不要以“还没发布”为由原地改。N5b 原地改了第 2 版，中间提交写出的库之后每次采集都会失败，是独立审查发现的。
