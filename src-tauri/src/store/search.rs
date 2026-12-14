@@ -783,7 +783,7 @@ mod tests {
             let conn = Connection::open(&db).unwrap();
             assert_index_consistent(&conn);
             let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-            assert_eq!(v, 2, "{}", step);
+            assert_eq!(v, crate::store::schema::DB_VERSION, "{}", step);
         };
         // 文件名、类型、轮次位置、动作位置：自然键，不含库内 id
         let ask = |text: &str, order: SearchOrder| -> Vec<String> {
@@ -811,7 +811,7 @@ mod tests {
 
         // 采集，再降成第 1 版
         assert_eq!(ingest_root(&db, &root, 1).error, None);
-        Connection::open(&db).unwrap().execute_batch(crate::store::schema::DOWNGRADE_V2_TO_V1).unwrap();
+        crate::store::schema::downgrade_to_v1(&Connection::open(&db).unwrap());
 
         // 再次采集触发迁移：迁移前的内容能搜到
         assert_eq!(ingest_root(&db, &root, 2).error, None);
@@ -878,7 +878,7 @@ mod tests {
             let c = Connection::open(&db).unwrap();
             checkpoint(&c);
             println!("smoke-search: v2_fresh db_mib={:.1} units={}", mib(&db), one(&c, "SELECT COUNT(*) FROM search_units"));
-            c.execute_batch(crate::store::schema::DOWNGRADE_V2_TO_V1).unwrap();
+            crate::store::schema::downgrade_to_v1(&c);
             c.execute_batch("VACUUM").unwrap();
             checkpoint(&c);
         }

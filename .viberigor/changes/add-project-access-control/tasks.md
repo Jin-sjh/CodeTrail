@@ -20,7 +20,7 @@
   - No test needed: 只记录基线。
   - Depends on: 无
 
-- [ ] 1.2 第 3 版的新库与降级
+- [x] 1.2 第 3 版的新库与降级
   - Files: `src-tauri/src/store/schema.rs`、`src-tauri/src/store/ingest.rs`（测试辅助）
   - Steps:
     - 先写会失败的测试，再改代码。

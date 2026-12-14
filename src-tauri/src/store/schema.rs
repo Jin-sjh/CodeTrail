@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// 本应用写的库版本（`PRAGMA user_version`）。
-pub const DB_VERSION: i64 = 2;
+pub const DB_VERSION: i64 = 3;
 
 /// WAL 文件在 checkpoint 之后截回到的上限（字节）。
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
@@ -173,6 +173,32 @@ PRAGMA user_version = 1;
 COMMIT;
 ";
 
+/// 第 3 版新增的项目授权表（N6 design D1）。一行就是一个已授权的项目，没有行是关闭。
+/// 结构在这里定下后不再原地改动；要改就升到第 4 版。
+const SCHEMA_V3: &str = "
+CREATE TABLE project_access (
+    project_path TEXT NOT NULL PRIMARY KEY CHECK (project_path <> ''),
+    granted_at_ms INTEGER NOT NULL
+);
+";
+
+/// 把第 3 版的库降回第 2 版（N6 D2）。授权记录随表一起丢掉，再升级后所有项目都是关闭的。
+/// 回到第 1 版要先执行它，再执行 `DOWNGRADE_V2_TO_V1`。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const DOWNGRADE_V3_TO_V2: &str = "
+BEGIN;
+DROP TABLE project_access;
+PRAGMA user_version = 2;
+COMMIT;
+";
+
+/// 测试用：把新库或第 3 版的库按顺序降回第 1 版。
+#[cfg(test)]
+pub(crate) fn downgrade_to_v1(conn: &Connection) {
+    conn.execute_batch(DOWNGRADE_V3_TO_V2).unwrap();
+    conn.execute_batch(DOWNGRADE_V2_TO_V1).unwrap();
+}
+
 /// 打开库：先检查版本，再设置 WAL 等选项，新库建表，第 1 版的库原地迁移（D3、N5b D4）。
 /// 版本比应用新时关闭连接并返回错误，不改动库文件。
 pub fn open(path: &Path) -> Result<Connection, StoreError> {
@@ -201,11 +227,20 @@ pub fn open(path: &Path) -> Result<Connection, StoreError> {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA_V1)?;
             tx.execute_batch(SCHEMA_V2)?;
+            tx.execute_batch(SCHEMA_V3)?;
             tx.pragma_update(None, "user_version", DB_VERSION)?;
             tx.commit()?;
         }
-        1 => migrate_v1_to_v2(&mut conn)?,
-        V2 if !search_units_has_identity(&conn)? => repair_interim_v2(&mut conn)?,
+        1 => {
+            migrate_v1_to_v2(&mut conn)?;
+            migrate_v2_to_v3(&mut conn)?;
+        }
+        V2 => {
+            if !search_units_has_identity(&conn)? {
+                repair_interim_v2(&mut conn)?;
+            }
+            migrate_v2_to_v3(&mut conn)?;
+        }
         _ => {}
     }
     Ok(conn)
@@ -240,6 +275,16 @@ fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_V2).map_err(failed)?;
     super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
     tx.pragma_update(None, "user_version", V2).map_err(failed)?;
+    tx.commit().map_err(failed)
+}
+
+/// 第 2 版迁移到第 3 版（N6 D2）：建授权表、写版本号，一个事务；失败回滚，库仍是第 2 版。
+/// 迁移后所有项目都是未授权。（并发打开的处理见任务 1.3。）
+fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
+    let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
+    let tx = conn.transaction().map_err(failed)?;
+    tx.execute_batch(SCHEMA_V3).map_err(failed)?;
+    tx.pragma_update(None, "user_version", 3).map_err(failed)?;
     tx.commit().map_err(failed)
 }
 
@@ -417,7 +462,7 @@ mod tests {
     fn new_db_has_search_objects() {
         let dir = TempDir::new("schema_v2_new");
         let conn = open(&dir.db()).unwrap();
-        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert_eq!(pragma_i64(&conn, "user_version"), DB_VERSION);
         assert!(object_exists(&conn, "table", "search_units"));
         assert!(object_exists(&conn, "table", "search_fts"));
         assert!(object_exists(&conn, "view", "search_unit_bodies"));
@@ -429,7 +474,7 @@ mod tests {
         let dir = TempDir::new("schema_downgrade");
         let conn = open(&dir.db()).unwrap();
         conn.execute("INSERT INTO search_units (kind, turn_id) VALUES ('turn', 1)", []).unwrap();
-        conn.execute_batch(DOWNGRADE_V2_TO_V1).unwrap();
+        downgrade_to_v1(&conn);
         let v1 = fresh_v1(&dir.0.join("v1.db"));
         assert_eq!(master(&conn), master(&v1));
         assert_eq!(pragma_i64(&conn, "user_version"), 1);
@@ -437,6 +482,51 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sqlite_sequence WHERE name = 'search_units'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(seq, 0);
+    }
+
+    /// 只执行第 1、2 版建表语句的库，等价于 N5b 应用新建的库。
+    fn fresh_v2(path: &Path) -> Connection {
+        let conn = fresh_v1(path);
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn
+    }
+
+    // N6 trace-store「首次采集建库」：第 3 版带空的授权表
+    #[test]
+    fn new_db_has_an_empty_project_access_table() {
+        let dir = TempDir::new("schema_v3_new");
+        let conn = open(&dir.db()).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 3);
+        assert_eq!(DB_VERSION, 3);
+        assert!(object_exists(&conn, "table", "project_access"));
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM project_access"), 0);
+    }
+
+    // D1：表约束拒绝空串和 NULL，重复路径被主键拒绝
+    #[test]
+    fn project_access_rejects_empty_null_and_duplicate_paths() {
+        let dir = TempDir::new("schema_v3_constraints");
+        let conn = open(&dir.db()).unwrap();
+        let ins = |p: Option<&str>| conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [p]);
+        assert!(ins(Some("")).is_err(), "空串应被拒绝");
+        assert!(ins(None).is_err(), "NULL 应被拒绝");
+        assert!(ins(Some("/p/a")).is_ok());
+        assert!(ins(Some("/p/a")).is_err(), "重复路径应被拒绝");
+        assert!(ins(Some("/p/A")).is_ok(), "大小写不同是另一个项目");
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM project_access"), 2);
+    }
+
+    // D2：第 3 版降一级后与新建的第 2 版结构相同
+    #[test]
+    fn downgrade_v3_to_v2_restores_the_v2_schema() {
+        let dir = TempDir::new("schema_downgrade_v3");
+        let conn = open(&dir.db()).unwrap();
+        conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/a', 1)", []).unwrap();
+        conn.execute_batch(DOWNGRADE_V3_TO_V2).unwrap();
+        let v2 = fresh_v2(&dir.0.join("v2.db"));
+        assert_eq!(master(&conn), master(&v2));
+        assert_eq!(pragma_i64(&conn, "user_version"), 2);
     }
 
     const CONTENT_TABLES: [&str; 5] = ["source_files", "sessions", "turns", "actions", "file_touches"];
@@ -472,7 +562,7 @@ mod tests {
         let report = crate::store::ingest::ingest_files(&dir.db(), &files, 1_700_000_000_000);
         assert_eq!((report.error.as_deref(), report.files_failed), (None, 0));
         let conn = Connection::open(dir.db()).unwrap();
-        conn.execute_batch(DOWNGRADE_V2_TO_V1).unwrap();
+        downgrade_to_v1(&conn);
         assert_eq!(pragma_i64(&conn, "user_version"), 1);
         let copies: i64 = conn.query_row("SELECT COUNT(*) FROM turns WHERE is_canonical = 0", [], |r| r.get(0)).unwrap();
         assert!(copies > 0, "fixture 应含不是有效份的轮次");
@@ -491,10 +581,10 @@ mod tests {
         let before = content_snapshot(&Connection::open(&db).unwrap());
 
         let conn = open(&db).unwrap();
-        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert_eq!(pragma_i64(&conn, "user_version"), DB_VERSION);
         assert_eq!(content_snapshot(&conn), before, "迁移不应改动内容表");
         let fresh = open(&dir.0.join("fresh.db")).unwrap();
-        assert_eq!(master(&conn), master(&fresh), "迁移出的库应与新建的第 2 版库结构相同");
+        assert_eq!(master(&conn), master(&fresh), "迁移出的库应与新建的库结构相同");
 
         // 每个有效份都有单元和索引行，不是有效份的没有
         let canonical = one(&conn, "SELECT (SELECT COUNT(*) FROM turns WHERE is_canonical = 1) + (SELECT COUNT(*) FROM actions WHERE is_canonical = 1)");
