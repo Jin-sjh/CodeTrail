@@ -12,7 +12,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
-use super::search::{list_in, search_in, Page, Scope, SearchFilter, SearchOrder, SearchPage, AUTHORIZED_ONLY, MAX_PAGE};
+// 授权层的查询参数和结果类型：MCP 只从这里拿，不直接引用 `search` 模块（那里有不带授权的查询）
+pub use super::search::{Page, SearchFilter, SearchHit, SearchOrder, SearchPage, UnitKinds};
+use super::search::{list_in, search_in, Scope, AUTHORIZED_ONLY, MAX_PAGE};
 use super::schema::DB_VERSION;
 use super::StoreError;
 

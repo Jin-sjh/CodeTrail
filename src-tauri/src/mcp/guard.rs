@@ -98,6 +98,11 @@ fn scan_tree(dir: &Path, skip_guard: bool, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
+            // `tests/` 目录是只在测试里编译的夹具和测试（见 `mod.rs` 里的 `#[cfg(test)]`）：夹具要写库，
+            // 所以不扫；生产代码一个文件都不能放进去（`test_directory_is_only_compiled_for_tests` 守住这一点）
+            if skip_guard && path.file_name().is_some_and(|n| n == "tests") {
+                continue;
+            }
             scan_tree(&path, skip_guard, out);
         } else if path.extension().is_some_and(|e| e == "rs") {
             if skip_guard && path.file_name().is_some_and(|n| n == "guard.rs") {
@@ -187,6 +192,30 @@ mod tests {
         scan_tree(&root.join("mcp"), true, &mut found);
         scan_tree(&root.join("bin"), true, &mut found);
         assert!(found.is_empty(), "MCP 源码违反白名单:\n{}", found.join("\n"));
+    }
+
+    /// `tests/` 目录不扫，但只能是 `#[cfg(test)]` 下的：声明它的那一行前面必须有 `#[cfg(test)]`。
+    #[test]
+    fn test_directory_is_only_compiled_for_tests() {
+        let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/mod.rs")).unwrap();
+        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        let at = lines.iter().position(|l| *l == "mod tests;").expect("mod.rs 里要有 mod tests;");
+        assert_eq!(lines[at - 1], "#[cfg(test)]");
+    }
+
+    #[test]
+    fn the_scan_skips_a_tests_directory_but_not_other_directories() {
+        let dir = std::env::temp_dir().join(format!("codetrail_guard_skip_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let bad = "use code_trail_lib::store::grants::x;\n";
+        std::fs::write(dir.join("tests").join("a.rs"), bad).unwrap();
+        std::fs::write(dir.join("other").join("b.rs"), bad).unwrap();
+        let mut found = Vec::new();
+        scan_tree(&dir, true, &mut found);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("other"));
     }
 
     /// 扫描必须真的扫到文件：目录里有一个违规文件时要报出来。
