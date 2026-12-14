@@ -45,7 +45,7 @@
 - 测试方式：`cargo test --manifest-path src-tauri/Cargo.toml`、`cargo clippy --all-targets`、`cargo check`、`npm run lint`、`npm test`、`npm run build`；每个任务做了改坏复核（故意改坏实现，确认对应测试失败）；独立安全审查（只读，仓库副本里用虚构数据尝试越权）
 - 测试结果：后端 298 通过、0 失败、3 忽略（冒烟测试，需 `CODETRAIL_SMOKE=1`）；前端 27 通过；lint、build 通过
 - 回归验证结果：clippy 警告 7 / 23，与基线相同；N2、N5b 既有测试全部仍通过；无新增失败。冒烟（release，临时库）里授权层与不带授权的耗时差异在噪声内
-- CI 报告：尚未推送，待补
+- CI 报告：PR [#8](https://github.com/Jin-sjh/CodeTrail/pull/8) 合并后的 main（83167be）上 ubuntu、windows、macos 三平台通过；PR 最后一个提交上 macos 一直排队未运行
 
 ## 6. 影响与风险
 
