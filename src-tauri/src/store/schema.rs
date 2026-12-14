@@ -224,11 +224,14 @@ pub fn open(path: &Path) -> Result<Connection, StoreError> {
     match version {
         0 => {
             // 建表和写版本号在同一个事务里：中途失败时库仍是第 0 版，下次重建。
-            let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA_V1)?;
-            tx.execute_batch(SCHEMA_V2)?;
-            tx.execute_batch(SCHEMA_V3)?;
-            tx.pragma_update(None, "user_version", DB_VERSION)?;
+            // 立即事务并复查版本：别的连接刚建好时直接跳过。
+            let tx = begin_immediate(&mut conn)?;
+            if version_in(&tx)? == 0 {
+                tx.execute_batch(SCHEMA_V1)?;
+                tx.execute_batch(SCHEMA_V2)?;
+                tx.execute_batch(SCHEMA_V3)?;
+                tx.pragma_update(None, "user_version", DB_VERSION)?;
+            }
             tx.commit()?;
         }
         1 => {
@@ -246,8 +249,19 @@ pub fn open(path: &Path) -> Result<Connection, StoreError> {
     Ok(conn)
 }
 
-/// 第 1 版迁移的目标版本。以后 `DB_VERSION` 升到 3 时，这一步仍写 2，再由下一步迁移接着升。
+/// 第 1 版迁移的目标版本；`DB_VERSION` 已是 3，这一步仍写 2，再由下一步迁移接着升。
 const V2: i64 = 2;
+
+/// 开一个立即事务（一开始就拿写锁）。迁移要先读版本再写：用默认的延迟事务时，别的连接在中间提交会让写入
+/// 直接报 `database is locked`，忙等待也不起作用（N6 评审实验）。
+fn begin_immediate(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>, rusqlite::Error> {
+    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+}
+
+/// 事务里读到的版本号：拿到写锁之后读，别的连接已经迁移过时能看出来。
+fn version_in(tx: &rusqlite::Transaction<'_>) -> Result<i64, rusqlite::Error> {
+    tx.pragma_query_value(None, "user_version", |r| r.get(0))
+}
 
 /// 检索单元表有没有 `ident` 列。开发中间版本写出的第 2 版库没有（N5b 任务 2.3 之前）。
 fn search_units_has_identity(conn: &Connection) -> Result<bool, StoreError> {
@@ -260,7 +274,11 @@ fn search_units_has_identity(conn: &Connection) -> Result<bool, StoreError> {
 /// 检索对象全由内容表派生，内容表不动；失败时回滚，库保持原样。
 fn repair_interim_v2(conn: &mut Connection) -> Result<(), StoreError> {
     let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
-    let tx = conn.transaction().map_err(failed)?;
+    let tx = begin_immediate(conn).map_err(failed)?;
+    // 复查：别的连接已经修复过（或已迁走）时直接成功
+    if version_in(&tx).map_err(failed)? != V2 || search_units_has_identity(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))? {
+        return Ok(());
+    }
     tx.execute_batch("DROP VIEW search_unit_bodies; DROP TABLE search_fts; DROP TABLE search_units;").map_err(failed)?;
     tx.execute_batch(SCHEMA_V2).map_err(failed)?;
     super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
@@ -271,7 +289,10 @@ fn repair_interim_v2(conn: &mut Connection) -> Result<(), StoreError> {
 /// 全部在一个事务里。任何一步失败都回滚，库仍是第 1 版、内容不变。
 fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), StoreError> {
     let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
-    let tx = conn.transaction().map_err(failed)?;
+    let tx = begin_immediate(conn).map_err(failed)?;
+    if version_in(&tx).map_err(failed)? != 1 {
+        return Ok(());
+    }
     tx.execute_batch(SCHEMA_V2).map_err(failed)?;
     super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
     tx.pragma_update(None, "user_version", V2).map_err(failed)?;
@@ -279,10 +300,13 @@ fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), StoreError> {
 }
 
 /// 第 2 版迁移到第 3 版（N6 D2）：建授权表、写版本号，一个事务；失败回滚，库仍是第 2 版。
-/// 迁移后所有项目都是未授权。（并发打开的处理见任务 1.3。）
+/// 迁移后所有项目都是未授权。立即事务加复查，并发打开时后到的一方等锁后跳过。
 fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
     let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
-    let tx = conn.transaction().map_err(failed)?;
+    let tx = begin_immediate(conn).map_err(failed)?;
+    if version_in(&tx).map_err(failed)? != V2 {
+        return Ok(());
+    }
     tx.execute_batch(SCHEMA_V3).map_err(failed)?;
     tx.pragma_update(None, "user_version", 3).map_err(failed)?;
     tx.commit().map_err(failed)
@@ -567,6 +591,130 @@ mod tests {
         let copies: i64 = conn.query_row("SELECT COUNT(*) FROM turns WHERE is_canonical = 0", [], |r| r.get(0)).unwrap();
         assert!(copies > 0, "fixture 应含不是有效份的轮次");
         dir.db()
+    }
+
+    /// 采集虚构会话后只降一级：第 2 版的库，里面有内容、检索单元和索引。
+    fn v2_db_with_content(dir: &TempDir) -> std::path::PathBuf {
+        let db = v1_db_with_content(dir);
+        // 先迁到第 3 版再降一级，得到带检索单元的第 2 版库
+        open(&db).unwrap().execute_batch(DOWNGRADE_V3_TO_V2).unwrap();
+        assert_eq!(pragma_i64(&Connection::open(&db).unwrap(), "user_version"), 2);
+        db
+    }
+
+    fn index_snapshot(conn: &Connection) -> Vec<Vec<String>> {
+        conn.prepare("SELECT id, kind, turn_id, action_id, ident, body_hash FROM search_units ORDER BY id")
+            .unwrap()
+            .query_map([], |r| (0..6).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{:?}", v))).collect())
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    // N6 trace-store「第 2 版的库」：内容表、检索单元和索引不变，所有项目未授权
+    #[test]
+    fn v2_database_is_migrated_to_v3_without_touching_content() {
+        let dir = TempDir::new("schema_v2_to_v3");
+        let db = v2_db_with_content(&dir);
+        let (content, units, docsize) = {
+            let c = Connection::open(&db).unwrap();
+            (content_snapshot(&c), index_snapshot(&c), one(&c, "SELECT COUNT(*) FROM search_fts_docsize"))
+        };
+        assert!(units.len() > 1);
+        let conn = open(&db).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 3);
+        assert_eq!(content_snapshot(&conn), content);
+        assert_eq!(index_snapshot(&conn), units);
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM search_fts_docsize"), docsize);
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM project_access"), 0, "迁移后所有项目未授权");
+        let fresh = open(&dir.0.join("fresh.db")).unwrap();
+        assert_eq!(master(&conn), master(&fresh), "迁移出的库应与新建的库结构相同");
+    }
+
+    // 第 1 版一路迁到第 3 版：检索单元存在、授权表为空
+    #[test]
+    fn v1_database_is_migrated_through_to_v3() {
+        let dir = TempDir::new("schema_v1_to_v3");
+        let db = v1_db_with_content(&dir);
+        let conn = open(&db).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 3);
+        assert!(one(&conn, "SELECT COUNT(*) FROM search_units") > 0);
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM project_access"), 0);
+    }
+
+    // N6 trace-store「迁移失败」：第 2 版的库里残留同名的表，库停在第 2 版，错误带对象名
+    #[test]
+    fn failed_v3_migration_leaves_the_v2_database_untouched() {
+        let dir = TempDir::new("schema_v3_fail");
+        let db = v2_db_with_content(&dir);
+        let (before_master, before_content, before_units) = {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE project_access (x INTEGER)").unwrap();
+            (master(&conn), content_snapshot(&conn), index_snapshot(&conn))
+        };
+        match open(&db) {
+            Err(e @ StoreError::MigrationFailed(_)) => {
+                let text = e.to_string();
+                assert!(text.contains("库升级失败") && text.contains("project_access"), "{}", text);
+            }
+            other => panic!("迁移应失败: {:?}", other.map(|_| ())),
+        }
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert_eq!(master(&conn), before_master);
+        assert_eq!(content_snapshot(&conn), before_content);
+        assert_eq!(index_snapshot(&conn), before_units);
+    }
+
+    // 第 1 版迁移成功、第 2 到 3 步失败：库停在第 2 版，检索单元已建好
+    #[test]
+    fn v1_database_stops_at_v2_when_the_last_step_fails() {
+        let dir = TempDir::new("schema_v1_stops_v2");
+        let db = v1_db_with_content(&dir);
+        Connection::open(&db).unwrap().execute_batch("CREATE TABLE project_access (x INTEGER)").unwrap();
+        assert!(matches!(open(&db), Err(StoreError::MigrationFailed(_))));
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(pragma_i64(&conn, "user_version"), 2);
+        assert!(one(&conn, "SELECT COUNT(*) FROM search_units") > 0);
+    }
+
+    // D2：别的连接刚迁移完，后到的连接在事务里复查版本，直接成功而不是重复建表
+    #[test]
+    fn a_stale_connection_skips_a_migration_that_already_happened() {
+        let dir = TempDir::new("schema_stale");
+        let db = v1_db_with_content(&dir);
+        let mut stale = Connection::open(&db).unwrap();
+        assert_eq!(pragma_i64(&stale, "user_version"), 1);
+        drop(open(&db).unwrap()); // 另一个连接把库迁到第 3 版
+        migrate_v1_to_v2(&mut stale).expect("已迁移过，应直接成功");
+        migrate_v2_to_v3(&mut stale).expect("已迁移过，应直接成功");
+        repair_interim_v2(&mut stale).expect("已修复/迁移过，应直接成功");
+        assert_eq!(pragma_i64(&stale, "user_version"), 3);
+        crate::store::search_index::assert_index_consistent(&stale);
+    }
+
+    // 两个线程同时打开同一个旧库：都成功，库只迁移一次
+    #[test]
+    fn concurrent_opens_of_an_old_database_both_succeed() {
+        for round in 0..5 {
+            let dir = TempDir::new(&format!("schema_concurrent_{}", round));
+            let db = if round % 2 == 0 { v1_db_with_content(&dir) } else { v2_db_with_content(&dir) };
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let (db, b) = (db.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        b.wait();
+                        open(&db).map(|c| pragma_i64(&c, "user_version"))
+                    })
+                })
+                .collect();
+            for h in handles {
+                assert_eq!(h.join().unwrap().expect("并发打开应成功"), 3);
+            }
+            let conn = Connection::open(&db).unwrap();
+            crate::store::search_index::assert_index_consistent(&conn);
+        }
     }
 
     fn one(conn: &Connection, sql: &str) -> i64 {

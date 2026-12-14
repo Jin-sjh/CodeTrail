@@ -30,7 +30,7 @@
   - Verify: `cargo test … store::schema` 覆盖：新库 `user_version` 是 3，`project_access` 存在且为空，表约束拒绝空串和 NULL；`DOWNGRADE_V3_TO_V2` 之后 `sqlite_master` 与只执行 V1、V2 的库完全相同；两段降级之后与只执行 `SCHEMA_V1` 的库相同；版本为 `DB_VERSION + 1` 的库仍被拒绝；全量 `cargo test …` 通过。
   - Depends on: 1.1
 
-- [ ] 1.3 迁移链、立即事务、并发打开
+- [x] 1.3 迁移链、立即事务、并发打开
   - Files: `src-tauri/src/store/schema.rs`
   - Steps:
     - 先写会失败的测试：把降级辅助造出的第 1 版、第 2 版库（含会话、检索单元和索引）作为输入。
