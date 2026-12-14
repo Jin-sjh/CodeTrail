@@ -5,15 +5,15 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：无（执行段 10 已关闭）
+- 活跃执行段：执行段 11（v2 N6：add-project-access-control）
 - 分支：main（PR #1 至 #7 全部已合并；远端 main 在 93a1af9）
-- 当前阶段与步骤：v2 N5b 阶段 7 已完成：经验记录已写，两条规则经用户审阅写入 `tauri-backend.md`，需求目录已归档；等下一个任务回到阶段 1
-- 当前需求及其目录：无（上一个任务 v2 N5b 已归档到 `.viberigor/changes/archive/2026-12-14-add-keyword-search/`）
-- 本任务起点提交与最近一次提交：起点 20b17fe；最近一次见 `git log`
+- 当前阶段与步骤：v2 N6 阶段 6：已推送到 feat/project-access-control（97e62ac），等用户开 PR；PR 合并后做阶段 7（沉淀与归档）
+- 当前需求及其目录：`.viberigor/changes/add-project-access-control/`（需求来源 v2 的 N6；上一个任务 N5b 已归档到 `.viberigor/changes/archive/2026-12-14-add-keyword-search/`）
+- 本任务起点提交与最近一次提交：起点 0323e25；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户同意后进入阶段 2（design.md、规格变更 trace-search 与 trace-store、工程评审）
+- 下一动作：用户开 PR 后补 CI 结论；合并后进阶段 7；之后做 N7（MCP 服务）
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -267,3 +267,20 @@
 | S10-3 | 3 规格与任务 | tasks.md；门禁逐项检查；用户确认 | vr-spec-propose、任务拆解 | 已完成 | 规格变更已在阶段 2 写完并确认；tasks.md 12 个任务：CP1 = 1.1–1.4（基线、第 2 版新库与降级 SQL、检索文本与同步、原地迁移），CP2 = 2.1–2.2（采集与重建接入同步、索引无密钥），CP3 = 3.1–3.5 加 4.1（查询词、list、search 与片段、冒烟、文档与规则、端到端）；门禁：12 个任务都有 Files 与 Verify，依赖都在前面、无循环；design 的 Open Questions（optimize）不改变任务结构，在 3.4 回答；2026-12-13 用户确认 | 阶段 4 |
 | S10-4 | 4 开发 | 13 个任务，3 个检查点 | 主执行者 | 已完成 | 任务起点提交 3b1af80；CP1（1.1–1.4）f08ef7c、746cada、d6aa0c1、84c5d8e；CP2（2.1–2.2）8dba899、fc3843c；CP3（3.1–3.5、4.1）9ab52a4、ebd819f、0686473、26ec686、a6b3853、89fe0a7。3.4 第一次冒烟测出变化过的文件重采每个单元约 16 ms，回到设计加 2.3（复用没变的检索单元，4c1a213，用户 2026-12-14 选择），重跑后一次增量采集 41 s → 2.4 s、全量重采 137 s → 20 s；规则 3 处经用户审阅 | 用户 2026-12-14 确认 CP3 |
 | S10-5 | 5 回归与审查 | 规格一致性、六类验证、独立审查、QA、验收证据 | vr-spec-verify 子 agent、独立审查子 agent | 已完成 | 规格一致性：无 CRITICAL，1 个 WARNING（规格文字）与 2 个 SUGGESTION 已修复。独立审查：无 C 级；W1（NUL 让查询报错）、W2（2.3 之前的中间版本第 2 版库之后每次采集失败）、S3（无行号时平局落到库内 id）已修复并加测试和改坏复核；W3（短词只对 ASCII 不分大小写）、S1、S2、S4 接受并写明理由。Rust 243 通过 3 忽略，前端 27 通过，lint、build 通过，降级 SQL 在独立的 SQLite 3.49.1 上验证；没有命令和界面，未做真实浏览器验证 | 待用户确认后进入阶段 6 |
+
+## 执行段 11
+
+- 类型：任务（v2 N6 入库脱敏与查询授权：add-project-access-control），等级 L3
+- 开始时间：2026-12-14；起点提交 0323e25
+- 结束时间：待定
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S11-1 | 1 需求与分级 | 保存原文、列缺口与冲突、追问、写 proposal.md；用户确认 | vr-spec-propose、需求澄清 | 已完成 | 原文存入 `source/`（与前几个任务同一版）。缺口与冲突：N6 第 1、4 条已在 N2 做到（入库遮蔽、采集只读，已核对非测试代码只改库文件自己）；需求文档没说删除并重建会丢掉授权（重建换一个新库），写进提案为必须保留；“未授权”与“不存在”的区别、未归属会话是否可见、授权的键（N5 未做）文档没写，按偏向安全的假设写进提案。用户 2026-12-14 确认：先做 N6 再做 N7；范围为库函数加两个 Tauri 命令，不做界面。等级 L3 | 用户 2026-12-14 确认范围、验收条件和五条假设；下一步阶段 2 |
+| S11-2 | 2 技术设计 | design.md、delta specs、独立工程评审；用户确认 | vr-spec-propose | 已完成 | 评审 3 个 C、7 个 W 全部处理：`grants`/`access` 拆分、N5b 查询函数收窄可见性、立即事务与迁移复查、换库锁与重建后对账、对 N7 的连接约束；已提交 e230944 | 用户 2026-12-14 确认设计与提案修订 |
+| S11-3 | 3 任务拆解 | tasks.md；用户确认 | vr-spec-propose | 已完成 | tasks.md 1.1–3.3 共 10 个任务，三个检查点 | 用户 2026-12-14 确认 |
+| S11-4 | 4 实现 | 按任务 TDD，每任务全量测试、改坏复核、单独提交；CP 停下确认 | vr-test-driven-development | 已完成 | 1.1–1.5（CP1，提交 15316a4…e381fb2）、2.1–2.2（CP2，3f11a4c、0f20d1c）、3.1–3.3（CP3，a2b8109、36d9fe1、895ef55）；全量 294 通过 / 3 忽略，clippy 7 / 23 同基线；记录见 verification.md | 用户确认 CP1、CP2、CP3 |
+| S11-5 | 5 回归与审查 | 规格一致性、六类验证、独立安全审查 | vr-spec-verify、vr-code-review-and-quality | 已完成 | 规格一致性无 CRITICAL；全量 298 通过；独立审查发现 F1、F2、F3、F7 已修并加测试，F4–F6 记为后续输入 | 用户确认阶段 5，F3 决定授权层不用相关度 |
+| S11-6 | 6 交付 | 规格同步、规则更新、推送、PR | vr-spec-sync | 进行中 | 规格同步、规则（298）、推送到 feat/project-access-control（97e62ac）已完成；等用户开 PR；范围外问题全部继续暂缓 | 推送经用户同意 |

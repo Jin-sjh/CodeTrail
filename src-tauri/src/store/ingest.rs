@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
@@ -17,6 +18,12 @@ use crate::trace::model::{ParseStatus, SourceKind, TraceSession};
 /// 遍历没有出错时，把库里有、这次没列出的文件标记为“来源已不存在”，内容保留。
 pub fn ingest_root(db_path: &Path, root: &Path, now_ms: i64) -> IngestReport {
     let mut report = IngestReport { started_at_ms: now_ms, ..Default::default() };
+    // 上次重建在换库之后、对账之前被中断时，先对账再采集（审查 F1）
+    if let Err(e) = recover_swap(db_path) {
+        report.error = Some(e.to_string());
+        report.finished_at_ms = now_ms.max(super::now_ms());
+        return report;
+    }
     if let Err(e) = std::fs::read_dir(root) {
         report.error = Some(format!("无法读取会话目录: {}", e));
         report.finished_at_ms = now_ms.max(super::now_ms());
@@ -41,8 +48,36 @@ pub fn ingest_root(db_path: &Path, root: &Path, now_ms: i64) -> IngestReport {
 
 /// 删除并重建库（D12）：先把会话根目录完整采集进同目录下的临时库，成功后才换下原来的库。
 /// 任何一步失败都保留原来的库并返回错误；库的版本比应用新时拒绝。
+///
+/// `swap_lock` 是应用里管理授权的命令共用的锁（`IngestState::swap_lock`）：持有它的这一段，
+/// 命令不会在换库的空档里打开库、也不会改授权。
+pub fn rebuild_with_lock(db_path: &Path, root: &Path, now_ms: i64, swap_lock: &Mutex<()>) -> Result<IngestReport, StoreError> {
+    rebuild_inner(db_path, root, now_ms, swap_lock, &|_| {})
+}
+
+/// 不带锁的重建（测试用）。
+#[cfg(test)]
 pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport, StoreError> {
-    restore_interrupted_swap(db_path)?;
+    rebuild_with_lock(db_path, root, now_ms, &Mutex::new(()))
+}
+
+/// 重建过程中的节点。测试用 `hook` 在两步之间插入动作；生产里是空操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RebuildStep {
+    /// 已从原库读出授权，还没写进新库。
+    GrantsRead,
+    /// 新库已换入，原库只剩备份，还没对账。
+    Swapped,
+}
+
+pub(crate) fn rebuild_inner(
+    db_path: &Path,
+    root: &Path,
+    now_ms: i64,
+    swap_lock: &Mutex<()>,
+    hook: &dyn Fn(RebuildStep),
+) -> Result<IngestReport, StoreError> {
+    recover_swap(db_path)?;
     if db_path.exists() {
         let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > schema::DB_VERSION {
@@ -65,8 +100,16 @@ pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport,
             report.files_failed, report.walk_errors
         )));
     }
+    // 从这里到换库完成、对账结束，不让管理授权的命令插进来
+    let _swap = swap_lock.lock().unwrap_or_else(|e| e.into_inner());
     // 把临时库的 WAL 并回主文件并改回普通日志模式，换入时只需移动一个文件
     let fold = (|| -> Result<(), StoreError> {
+        // 授权是用户设置的，不能从来源文件重新得到：先把原库的授权带进新库；读不出或写不进，整次失败
+        let grants = read_grants_from(db_path)
+            .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：读不出原库里的授权: {}", e)))?;
+        hook(RebuildStep::GrantsRead);
+        write_grants_to(&tmp, &grants)
+            .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：授权带不进新库: {}", e)))?;
         let conn = Connection::open(&tmp)?;
         let _: String = conn.pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))?;
         Ok(())
@@ -96,8 +139,76 @@ pub fn rebuild(db_path: &Path, root: &Path, now_ms: i64) -> Result<IngestReport,
         remove_db_files(&tmp);
         return Err(StoreError::Io(format!("无法换入重建的库: {}{}", e, restored)));
     }
+    hook(RebuildStep::Swapped);
+    // 换库之后再对账一次：读授权到换库之间被别处撤销的授权，在新库里也撤销（只删不加）
+    reconcile_grants(db_path, &bak)?;
     remove_db_files(&bak);
     Ok(report)
+}
+
+/// 读出一个库里的授权；库不存在或没有授权表（第 2 版的库）时没有授权。
+fn read_grants_from(db_path: &Path) -> Result<Vec<super::grants::Grant>, StoreError> {
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    let exists: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'project_access')", [], |r| r.get(0))?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    super::grants::read_grants(&conn)
+}
+
+/// 把授权写进新库并核对行数；任何一步失败都返回错误，由调用方放弃这次重建。
+fn write_grants_to(tmp: &Path, grants: &[super::grants::Grant]) -> Result<(), StoreError> {
+    let mut conn = Connection::open(tmp)?;
+    let tx = conn.transaction()?;
+    super::grants::write_grants(&tx, grants)?;
+    tx.commit()?;
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM project_access", [], |r| r.get(0))?;
+    if usize::try_from(n).ok() != Some(grants.len()) {
+        return Err(StoreError::Io(format!("授权写入新库后行数对不上（应有 {} 条，实际 {} 条）", grants.len(), n)));
+    }
+    Ok(())
+}
+
+/// 换库之后对账：新库里不在备份（旧库）里的授权删除，备份读不出来时清空新库的授权。
+fn reconcile_grants(db_path: &Path, bak: &Path) -> Result<(), StoreError> {
+    if !bak.exists() {
+        return Ok(()); // 原来没有库，也就没有授权
+    }
+    let result = reconcile_grants_inner(db_path, bak);
+    if result.is_err() {
+        // 对账本身出错（打不开新库、事务失败）：尽力清空新库的授权，偏向关闭；备份保留，下次打开时再对账（审查 F7）
+        if let Ok(conn) = Connection::open(db_path) {
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+            let _ = conn.execute("DELETE FROM project_access", []);
+        }
+    }
+    result
+}
+
+fn reconcile_grants_inner(db_path: &Path, bak: &Path) -> Result<(), StoreError> {
+    let fail = |e: StoreError| StoreError::Io(format!("重建已完成，但无法核对授权，请到设置里检查各项目的授权: {}", e));
+    let mut conn = Connection::open(db_path).map_err(|e| fail(e.into()))?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| fail(e.into()))?;
+    let tx = conn.transaction().map_err(|e| fail(e.into()))?;
+    match read_grants_from(bak) {
+        Ok(kept) => {
+            let keep: HashSet<&str> = kept.iter().map(|g| g.project_path.as_str()).collect();
+            let now = super::grants::read_grants(&tx).map_err(fail)?;
+            for g in now.iter().filter(|g| !keep.contains(g.project_path.as_str())) {
+                tx.execute("DELETE FROM project_access WHERE project_path = ?1", [&g.project_path]).map_err(|e| fail(e.into()))?;
+            }
+        }
+        // 备份读不出来：宁可全部关闭，也不保留可能已被撤销的授权
+        Err(_) => {
+            tx.execute("DELETE FROM project_access", []).map_err(|e| fail(e.into()))?;
+        }
+    }
+    tx.commit().map_err(|e| fail(e.into()))
 }
 
 /// 把已改名为备份的文件改回去；返回附在错误后面的说明。
@@ -108,6 +219,22 @@ fn roll_back(moved: &[(std::path::PathBuf, std::path::PathBuf)]) -> String {
     } else {
         "；原来的库没能改回原名，留在同目录的 trace.db.bak，下次采集时会自动恢复".to_string()
     }
+}
+
+/// 恢复上次被中断的重建（审查 F1、F2）：
+/// - 库文件不在而备份在：换库在两次改名之间被中断，把备份改回来；
+/// - 库文件和备份都在：新库已换入、还没对账就被中断，补做对账（新库里不在备份里的授权删除），再删备份。
+///   不补做的话，换库前后被别处撤销的授权会留在新库里、一直有效。
+///
+/// 打开库的入口（采集、重建、管理授权的命令）都先调用它：库文件不在时直接打开会建出空库，授权随之丢失。
+pub(crate) fn recover_swap(db_path: &Path) -> Result<(), StoreError> {
+    restore_interrupted_swap(db_path)?;
+    let bak = with_suffix(db_path, ".bak");
+    if db_path.exists() && bak.exists() {
+        reconcile_grants(db_path, &bak)?;
+        remove_db_files(&bak);
+    }
+    Ok(())
 }
 
 /// 换库在两次改名之间被中断时（进程被结束、断电），原来的库只剩在 `.bak` 里。
@@ -1652,6 +1779,38 @@ mod tests {
         assert_eq!(ts, "const token = loadToken();\n");
     }
 
+    // N6 project-access「搜密钥原文」：已授权项目的授权查询，搜密钥原文没有结果，结果和片段里也没有原文
+    #[test]
+    fn scoped_queries_never_return_secrets() {
+        use crate::store::access;
+        use crate::store::grants::set_project_access;
+        use crate::store::search::{Page, SearchFilter, SearchOrder, MAX_PAGE};
+        let dir = TempDir::new("mask_scoped");
+        let s = secrets();
+        let path = dir.0.join("sess-secret.jsonl");
+        write_secret_session(&path, &s);
+        let r = ingest_files(&dir.db(), &[SessionFile { path: path.clone(), kind: SessionKind::Main }], NOW);
+        assert_eq!((r.error.as_deref(), r.files_processed), (None, 1));
+        let mut conn = schema::open(&dir.db()).unwrap();
+        // 虚构会话没有项目路径：给它一个，再授权
+        conn.execute("UPDATE sessions SET project_path = '/work/demo'", []).unwrap();
+        // 授权之前什么都查不到（对照在下面）
+        let first = Page::first(MAX_PAGE);
+        assert!(access::list(&conn, &SearchFilter::default(), SearchOrder::Newest, first).unwrap().hits.is_empty());
+        set_project_access(&mut conn, "/work/demo", true, 1).unwrap();
+        let everything = access::list(&conn, &SearchFilter::default(), SearchOrder::Oldest, first).unwrap();
+        assert!(everything.hits.len() >= 3, "授权之后看得到这个会话的内容（{} 条）", everything.hits.len());
+        let json = serde_json::to_string(&everything).unwrap();
+        let ok = access::search(&conn, "令牌是", &SearchFilter::default(), SearchOrder::Newest, first).unwrap();
+        assert_eq!(ok.hits.len(), 1, "对照：没被遮蔽的词能搜到");
+        for secret in [&s.token, &s.cmd_value, &s.out_value, &s.param_value, &s.env_value, &s.url_pass] {
+            assert!(!json.contains(secret.as_str()), "列出的结果里有明文");
+            let hit = access::search(&conn, secret, &SearchFilter::default(), SearchOrder::Newest, first).unwrap();
+            assert!(hit.hits.is_empty(), "按密钥原文能搜到");
+            assert!(!serde_json::to_string(&ok).unwrap().contains(secret.as_str()));
+        }
+    }
+
     // 1.3 的读回比较在启用遮蔽后仍成立：fixture 里没有会被遮蔽的内容
     #[test]
     fn fixtures_are_unchanged_by_masking() {
@@ -1728,6 +1887,241 @@ mod tests {
         // 重建后的库照常可用
         let again = ingest_root(&dir.db(), &root, NOW + 2);
         assert_eq!((again.files_processed, again.files_skipped), (0, 2));
+    }
+
+    // ---- N6：重建带过授权 ----
+
+    /// 采集夹具后，给库里的项目授权，再加一条没有会话的授权。返回（项目路径，授权记录）。
+    fn ingest_and_grant(dir: &TempDir) -> (std::path::PathBuf, Vec<String>) {
+        use crate::store::grants::set_project_access;
+        copy_fixtures(dir);
+        let root = dir.0.join("projects");
+        assert_eq!(ingest_root(&dir.db(), &root, NOW).error, None);
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let projects: Vec<String> = conn
+            .prepare("SELECT DISTINCT project_path FROM sessions WHERE project_path IS NOT NULL ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(!projects.is_empty(), "夹具里应有带项目路径的会话");
+        for p in &projects {
+            set_project_access(&mut conn, p, true, 111).unwrap();
+        }
+        // 没有会话的授权：来源已清理的项目
+        conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/orphan', 222)", []).unwrap();
+        let mut all = projects;
+        all.push("/p/orphan".to_string());
+        (root, all)
+    }
+
+    fn grant_rows(db: &Path) -> Vec<(String, i64)> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn.prepare("SELECT project_path, granted_at_ms FROM project_access ORDER BY 1").unwrap();
+        let rows: Vec<(String, i64)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        rows
+    }
+
+    fn no_lock() -> Mutex<()> {
+        Mutex::new(())
+    }
+
+    // trace-store「重建保留授权」：已授权的仍已授权，授权时间不变；来源已清理的项目的授权也保留
+    #[test]
+    fn rebuild_keeps_grants_including_projects_without_sessions() {
+        let dir = TempDir::new("rebuild_grants");
+        let (root, paths) = ingest_and_grant(&dir);
+        let before = grant_rows(&dir.db());
+        assert_eq!(before.len(), paths.len());
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_rows(&dir.db()), before);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 对照：没有授权的重建之后仍然没有（重建不会凭空授权）
+    #[test]
+    fn rebuild_does_not_invent_grants() {
+        let dir = TempDir::new("rebuild_no_grants");
+        copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert!(grant_rows(&dir.db()).is_empty());
+    }
+
+    // trace-store「授权带不过去」：原库里的授权读不出来，整次重建失败，原库不变
+    #[test]
+    fn rebuild_fails_and_keeps_the_old_database_when_grants_cannot_be_read() {
+        let dir = TempDir::new("rebuild_grants_unreadable");
+        let (root, _) = ingest_and_grant(&dir);
+        {
+            let conn = Connection::open(dir.db()).unwrap();
+            conn.execute_batch("DROP TABLE project_access; CREATE VIEW project_access AS SELECT * FROM no_such_table;").unwrap();
+        }
+        let before = snapshot(&dir.db());
+        let err = rebuild(&dir.db(), &root, NOW + 1).unwrap_err();
+        assert!(err.to_string().contains("授权"), "{}", err);
+        assert_eq!(snapshot(&dir.db()), before);
+        let conn = Connection::open(dir.db()).unwrap();
+        let kind: String = conn.query_row("SELECT type FROM sqlite_master WHERE name = 'project_access'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kind, "view", "原库没有被换掉");
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 授权写不进新库（原库的表没有约束、里面有空串）：整次失败，原库和它的授权不变
+    #[test]
+    fn rebuild_fails_and_keeps_the_old_database_when_grants_cannot_be_written() {
+        let dir = TempDir::new("rebuild_grants_unwritable");
+        let (root, _) = ingest_and_grant(&dir);
+        {
+            let conn = Connection::open(dir.db()).unwrap();
+            conn.execute_batch(
+                "DROP TABLE project_access;
+                 CREATE TABLE project_access (project_path TEXT, granted_at_ms INTEGER);
+                 INSERT INTO project_access VALUES ('/p/a', 1);
+                 INSERT INTO project_access VALUES ('', 2);",
+            )
+            .unwrap();
+        }
+        let before = (snapshot(&dir.db()), grant_rows(&dir.db()));
+        assert!(rebuild(&dir.db(), &root, NOW + 1).is_err());
+        assert_eq!((snapshot(&dir.db()), grant_rows(&dir.db())), before);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 「重建期间被撤销的授权」：读授权之后、换库之前，原库里撤销了一个；新库里也没有它，其余保留；
+    // 同一时间原库里新增的授权不会被带过去（只减不增）
+    #[test]
+    fn grants_revoked_or_added_during_rebuild_are_reconciled_after_the_swap() {
+        let dir = TempDir::new("rebuild_reconcile");
+        let (root, paths) = ingest_and_grant(&dir);
+        let revoked = paths[0].clone();
+        let db = dir.db();
+        let hook = |step: RebuildStep| {
+            if step == RebuildStep::GrantsRead {
+                let conn = Connection::open(&db).unwrap();
+                conn.execute("DELETE FROM project_access WHERE project_path = ?1", [&revoked]).unwrap();
+                conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/added-late', 9)", []).unwrap();
+            }
+        };
+        rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook).unwrap();
+        let after: Vec<String> = grant_rows(&dir.db()).into_iter().map(|(p, _)| p).collect();
+        let mut expected: Vec<String> = paths.iter().filter(|p| **p != revoked).cloned().collect();
+        expected.sort();
+        assert_eq!(after, expected);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 F1：新库换入之后、对账之前进程被中断。之后任何一次采集（或重建、命令）先补做对账，被撤销的授权不会复活
+    #[test]
+    fn a_crash_between_the_swap_and_the_reconcile_is_repaired_on_the_next_open() {
+        let dir = TempDir::new("rebuild_crash_after_swap");
+        let (root, paths) = ingest_and_grant(&dir);
+        let revoked = paths[0].clone();
+        let db = dir.db();
+        let hook = |step: RebuildStep| match step {
+            RebuildStep::GrantsRead => {
+                Connection::open(&db).unwrap().execute("DELETE FROM project_access WHERE project_path = ?1", [&revoked]).unwrap();
+            }
+            RebuildStep::Swapped => panic!("模拟进程在换库之后被结束"),
+        };
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook);
+        }));
+        assert!(crashed.is_err());
+        // 崩溃后的状态：新库里还有已被撤销的授权，旧库留在备份里
+        assert!(grant_rows(&dir.db()).iter().any(|(p, _)| *p == revoked));
+        assert!(dir.0.join("trace.db.bak").exists());
+        // 之后第一次采集就补做对账
+        let r = ingest_root(&dir.db(), &root, NOW + 2);
+        assert_eq!(r.error, None);
+        assert!(!grant_rows(&dir.db()).iter().any(|(p, _)| *p == revoked), "已撤销的授权不应复活");
+        assert_eq!(grant_rows(&dir.db()).len(), paths.len() - 1);
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 审查 F2：重建在两次改名之间被中断（库只剩备份）。恢复之后授权仍在，不会被建出的空库顶掉
+    #[test]
+    fn recovery_restores_the_backup_with_its_grants_instead_of_creating_an_empty_database() {
+        let dir = TempDir::new("recover_backup");
+        let (_root, paths) = ingest_and_grant(&dir);
+        for suffix in ["", "-wal", "-shm"] {
+            let from = dir.0.join(format!("trace.db{}", suffix));
+            if from.exists() {
+                std::fs::rename(&from, dir.0.join(format!("trace.db.bak{}", suffix))).unwrap();
+            }
+        }
+        assert!(!dir.db().exists());
+        recover_swap(&dir.db()).unwrap();
+        assert_eq!(grant_rows(&dir.db()).len(), paths.len());
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+    }
+
+    // 「对账读不出备份」：新库的授权全部清空（偏向关闭），重建仍然成功
+    #[test]
+    fn unreadable_backup_clears_all_grants_but_the_rebuild_succeeds() {
+        let dir = TempDir::new("rebuild_bak_unreadable");
+        let (root, _) = ingest_and_grant(&dir);
+        let bak = dir.0.join("trace.db.bak");
+        let hook = |step: RebuildStep| {
+            if step == RebuildStep::Swapped {
+                assert!(bak.exists(), "换库之后原库只剩备份");
+                std::fs::write(&bak, b"this is not a database file at all, just text").unwrap();
+            }
+        };
+        rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook).unwrap();
+        assert!(grant_rows(&dir.db()).is_empty());
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+        assert_eq!(Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+    }
+
+    // 原库是第 2 版（没有授权表）：重建成功，没有授权，新库是第 3 版
+    #[test]
+    fn rebuild_from_a_v2_database_succeeds_without_grants() {
+        let dir = TempDir::new("rebuild_from_v2");
+        copy_fixtures(&dir);
+        let root = dir.0.join("projects");
+        ingest_root(&dir.db(), &root, NOW);
+        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        let conn = Connection::open(dir.db()).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert!(grant_rows(&dir.db()).is_empty());
+    }
+
+    // 重建在读授权、换库、对账的整段持有换库锁，结束后放开；锁被别处占着时重建等待
+    #[test]
+    fn rebuild_holds_the_swap_lock_from_reading_grants_to_reconciling() {
+        let dir = TempDir::new("rebuild_lock");
+        let (root, paths) = ingest_and_grant(&dir);
+        let lock = Mutex::new(());
+        let seen = std::cell::RefCell::new(Vec::new());
+        let hook = |step: RebuildStep| seen.borrow_mut().push((step, lock.try_lock().is_err()));
+        rebuild_inner(&dir.db(), &root, NOW + 1, &lock, &hook).unwrap();
+        assert_eq!(*seen.borrow(), vec![(RebuildStep::GrantsRead, true), (RebuildStep::Swapped, true)], "两个节点上锁都被重建持有");
+        assert!(lock.try_lock().is_ok(), "重建结束后锁已放开");
+        assert_eq!(grant_rows(&dir.db()).len(), paths.len());
+        // 锁被别处占着：重建在读授权之前等待，放锁后才继续
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let (db, l2, root2) = (dir.db(), lock.clone(), root.clone());
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = started.clone();
+        let t = std::thread::spawn(move || {
+            let hook = |step: RebuildStep| {
+                if step == RebuildStep::GrantsRead {
+                    s2.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            };
+            rebuild_inner(&db, &root2, NOW + 2, &l2, &hook).map(|_| ())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!started.load(std::sync::atomic::Ordering::SeqCst), "锁被占着，重建不应读授权");
+        drop(held);
+        t.join().unwrap().unwrap();
+        assert!(started.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     // 规格 trace-store「重建失败」

@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+pub mod access;
+pub mod grants;
 pub mod ingest;
 pub mod mask;
 pub mod schema;
@@ -76,6 +78,9 @@ pub struct IngestState {
 struct StateInner {
     running: AtomicBool,
     last: Mutex<Option<IngestReport>>,
+    /// 重建从读授权到换库、对账结束的这一段，以及管理授权的命令打开库的时候持有（N6 design D5）。
+    /// 普通采集不取这把锁，所以采集进行时可以设置授权。
+    swap: Mutex<()>,
 }
 
 /// 已有采集在进行。
@@ -109,6 +114,11 @@ impl IngestState {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| IngestGuard { inner: self.inner.clone() })
             .map_err(|_| Busy)
+    }
+
+    /// 换库锁：管理授权的命令打开库之前先取它，避开重建换库的空档。
+    pub fn swap_lock(&self) -> &Mutex<()> {
+        &self.inner.swap
     }
 
     pub fn status(&self) -> IngestStatus {
@@ -153,7 +163,7 @@ pub fn run_ingest(guard: IngestGuard, db_path: &Path, root: Option<&Path>, trigg
             ..Default::default()
         },
         Some(root) => match trigger {
-            IngestTrigger::Rebuild => ingest::rebuild(db_path, root, started).unwrap_or_else(|e| IngestReport {
+            IngestTrigger::Rebuild => ingest::rebuild_with_lock(db_path, root, started, &guard.inner.swap).unwrap_or_else(|e| IngestReport {
                 started_at_ms: started,
                 finished_at_ms: now_ms(),
                 error: Some(e.to_string()),
@@ -190,6 +200,12 @@ pub enum StoreError {
     MigrationFailed(String),
     /// 查询不合法（为空、太长）；文案直接给用户看。
     InvalidQuery(String),
+    /// 项目没有授权给 MCP 查询（含库里根本没有这个项目：两种情况给同一个错误，不让调用方借此探测项目是否存在）。
+    NotAuthorized,
+    /// 项目路径为空，不能授权。
+    InvalidProject,
+    /// 库里没有这个项目（没有会话，也没有授权记录），不能授权。
+    UnknownProject,
     Sqlite(rusqlite::Error),
     Io(String),
 }
@@ -204,6 +220,9 @@ impl fmt::Display for StoreError {
             ),
             StoreError::MigrationFailed(e) => write!(f, "库升级失败，原来的库没有改动: {}", e),
             StoreError::InvalidQuery(e) => write!(f, "{}", e),
+            StoreError::NotAuthorized => write!(f, "这个项目没有授权给 MCP 查询"),
+            StoreError::InvalidProject => write!(f, "项目路径不能为空"),
+            StoreError::UnknownProject => write!(f, "库里没有这个项目，无法设置授权"),
             StoreError::Sqlite(e) => write!(f, "库操作失败: {}", e),
             StoreError::Io(e) => write!(f, "文件操作失败: {}", e),
         }
@@ -240,6 +259,23 @@ pub(crate) mod test_util {
         pub fn db(&self) -> PathBuf {
             self.0.join(super::DB_FILE_NAME)
         }
+    }
+
+    /// 往库里直接写一个只有项目路径和时间的会话（测试用，不走采集）。`n` 区分不同会话的文件。
+    pub fn add_session_row(conn: &rusqlite::Connection, n: i64, project: Option<&str>, started: Option<i64>, ended: Option<i64>) {
+        conn.execute(
+            "INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', ?1, 'ok', 0)",
+            [format!("/src/{}.jsonl", n)],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, started_at_ms, ended_at_ms,
+                                   models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+             VALUES (?1, 'claude_code', ?2, ?3, ?4, ?5, '[]', '[]', '[]', 'ok', 1, ?6)",
+            rusqlite::params![file_id, format!("s{}", n), project, started, ended, format!("/src/{}.jsonl", n)],
+        )
+        .unwrap();
     }
 
     impl Drop for TempDir {
