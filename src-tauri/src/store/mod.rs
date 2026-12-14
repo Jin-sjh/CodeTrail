@@ -78,6 +78,9 @@ pub struct IngestState {
 struct StateInner {
     running: AtomicBool,
     last: Mutex<Option<IngestReport>>,
+    /// 重建从读授权到换库、对账结束的这一段，以及管理授权的命令打开库的时候持有（N6 design D5）。
+    /// 普通采集不取这把锁，所以采集进行时可以设置授权。
+    swap: Mutex<()>,
 }
 
 /// 已有采集在进行。
@@ -111,6 +114,12 @@ impl IngestState {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| IngestGuard { inner: self.inner.clone() })
             .map_err(|_| Busy)
+    }
+
+    /// 换库锁：管理授权的命令打开库之前先取它，避开重建换库的空档。
+    #[allow(dead_code)] // 任务 3.1 的命令使用
+    pub fn swap_lock(&self) -> &Mutex<()> {
+        &self.inner.swap
     }
 
     pub fn status(&self) -> IngestStatus {
@@ -155,7 +164,7 @@ pub fn run_ingest(guard: IngestGuard, db_path: &Path, root: Option<&Path>, trigg
             ..Default::default()
         },
         Some(root) => match trigger {
-            IngestTrigger::Rebuild => ingest::rebuild(db_path, root, started).unwrap_or_else(|e| IngestReport {
+            IngestTrigger::Rebuild => ingest::rebuild_with_lock(db_path, root, started, &guard.inner.swap).unwrap_or_else(|e| IngestReport {
                 started_at_ms: started,
                 finished_at_ms: now_ms(),
                 error: Some(e.to_string()),
