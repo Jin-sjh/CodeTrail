@@ -66,7 +66,7 @@
 
 ## 3. 协议、工具、二进制与接入说明（CP3）
 
-- [ ] 3.1 格式与预算（`mcp/format.rs`）
+- [x] 3.1 格式与预算（`mcp/format.rs`）
   - Files: `src-tauri/src/mcp/format.rs`、`src-tauri/src/mcp/mod.rs`
   - Steps:
     - 先写失败的测试，再实现纯函数：时间解析（RFC 3339 和 `YYYY-MM-DD` 按 UTC 0 点，用已有的 `chrono`，不新增依赖；先确认 `chrono` 在现有特性下能解析，不能则手写）和格式化（`time` 与 `time_ms`）；按 `char_indices` 截断并附“…[已截断，原文共 N 字符]”；游标编码解码（版本号、偏移、请求指纹；指纹是工具名加归一化参数的哈希）；预算：给定条目列表，按序列化后的长度累加，放不下就停，一页至少放一条，单条超限时缩短字段上限直到放下。
