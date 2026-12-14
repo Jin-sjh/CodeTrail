@@ -39,7 +39,7 @@
   - Verify: `cargo test … store::schema` 覆盖：第 2 版库迁移后内容表、检索单元、索引数据不变且所有项目未授权，结构与新库相同；第 1 版库一路迁到第 3 版；迁移中途出错（在 `project_access` 预先建一张同名表）时库停在第 2 版、内容不变，错误信息含该表名；两个线程同时打开同一个旧库都成功、迁移只发生一次；N5b 的迁移、修复、回滚测试不变；全量通过。
   - Depends on: 1.2
 
-- [ ] 1.4 授权读写与全部项目列表（`grants`）
+- [x] 1.4 授权读写与全部项目列表（`grants`）
   - Files: `src-tauri/src/store/grants.rs`（新增）、`src-tauri/src/store/mod.rs`（`pub mod grants;`、`InvalidProject`、`UnknownProject` 两个错误，中文显示）
   - Steps:
     - 先写会失败的测试。

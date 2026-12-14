@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+pub mod grants;
 pub mod ingest;
 pub mod mask;
 pub mod schema;
@@ -190,6 +191,10 @@ pub enum StoreError {
     MigrationFailed(String),
     /// 查询不合法（为空、太长）；文案直接给用户看。
     InvalidQuery(String),
+    /// 项目路径为空，不能授权。
+    InvalidProject,
+    /// 库里没有这个项目（没有会话，也没有授权记录），不能授权。
+    UnknownProject,
     Sqlite(rusqlite::Error),
     Io(String),
 }
@@ -204,6 +209,8 @@ impl fmt::Display for StoreError {
             ),
             StoreError::MigrationFailed(e) => write!(f, "库升级失败，原来的库没有改动: {}", e),
             StoreError::InvalidQuery(e) => write!(f, "{}", e),
+            StoreError::InvalidProject => write!(f, "项目路径不能为空"),
+            StoreError::UnknownProject => write!(f, "库里没有这个项目，无法设置授权"),
             StoreError::Sqlite(e) => write!(f, "库操作失败: {}", e),
             StoreError::Io(e) => write!(f, "文件操作失败: {}", e),
         }
@@ -240,6 +247,23 @@ pub(crate) mod test_util {
         pub fn db(&self) -> PathBuf {
             self.0.join(super::DB_FILE_NAME)
         }
+    }
+
+    /// 往库里直接写一个只有项目路径和时间的会话（测试用，不走采集）。`n` 区分不同会话的文件。
+    pub fn add_session_row(conn: &rusqlite::Connection, n: i64, project: Option<&str>, started: Option<i64>, ended: Option<i64>) {
+        conn.execute(
+            "INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', ?1, 'ok', 0)",
+            [format!("/src/{}.jsonl", n)],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, started_at_ms, ended_at_ms,
+                                   models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+             VALUES (?1, 'claude_code', ?2, ?3, ?4, ?5, '[]', '[]', '[]', 'ok', 1, ?6)",
+            rusqlite::params![file_id, format!("s{}", n), project, started, ended, format!("/src/{}.jsonl", n)],
+        )
+        .unwrap();
     }
 
     impl Drop for TempDir {
