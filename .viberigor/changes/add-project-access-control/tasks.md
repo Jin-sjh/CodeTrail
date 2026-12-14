@@ -13,7 +13,7 @@
 
 ## 1. 第 3 版、授权读写（CP1）
 
-- [ ] 1.1 记录回归起点
+- [x] 1.1 记录回归起点
   - Files: `.viberigor/changes/add-project-access-control/verification.md`（按模板新建）
   - Steps: 改动前运行 `cargo clippy …`、`cargo test …`、`npm test`，把警告数和测试数记进 `verification.md`。
   - Verify: 有三项基线数字，与 N5b 收尾时一致（243 通过 / 3 忽略、27 个前端测试、clippy 警告位置同基线），不一致时写明原因。
