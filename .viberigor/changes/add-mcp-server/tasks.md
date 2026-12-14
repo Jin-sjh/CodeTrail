@@ -14,7 +14,7 @@
 
 ## 1. 拆成库加两个二进制（CP1）
 
-- [ ] 1.1 记录回归起点
+- [x] 1.1 记录回归起点
   - Files: `.viberigor/changes/add-mcp-server/verification.md`（按模板新建）
   - Steps: 改动前运行 `cargo clippy --all-targets …`、`cargo test …`、`npm test`，把警告数和测试数记进 `verification.md`。
   - Verify: 三项基线数字：298 通过 / 3 忽略、27 个前端测试、clippy 7 / 23；不一致时写明原因。
