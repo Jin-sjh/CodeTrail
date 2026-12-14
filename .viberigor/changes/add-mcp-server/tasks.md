@@ -95,7 +95,7 @@
   - Verify: `cargo test … mcp::tools`：文件历史默认只含没出错的写入、`include_failed` 和 `modified_only: false` 各自生效、从新到旧、每条带来源信息；读取会话按游标读完等于全部有效轮次；超长会话被截断并带 `next_cursor`，逐页读完不重复不遗漏；一个轮次含 50 个动作时输出 8 个并标 `actions_omitted` 为 42；转义密集的内容不超上限；翻页期间同标识的第二个文件出现也不影响（游标带 `source_path`）；游标来自另一次查询被拒绝；未授权项目的文件历史、未授权或不存在的会话返回同一个“未授权”；含虚构密钥的夹具经五个工具读出都没有明文。改坏复核：游标不带 `source_path`、动作数不限、`session` 多给 `git_branch`、响应超限不缩短，各一次，确认对应测试失败。全量 `cargo test …`。
   - Depends on: 3.3
 
-- [ ] 3.5 二进制与端到端测试
+- [x] 3.5 二进制与端到端测试
   - Files: `src-tauri/src/bin/codetrail-mcp.rs`、`src-tauri/src/mcp/mod.rs`（`run`）、`src-tauri/tests/mcp_pipe.rs`
   - Steps:
     - 先写失败的集成测试，再实现：`codetrail-mcp [--db <库文件路径>]`，默认 `store::default_db_dir()` 加 `DB_FILE_NAME`；未知参数把用法写到标准错误、退出码 2；读到输入结尾退出码 0；日志只写标准错误且不含库的路径和内容。
