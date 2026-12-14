@@ -981,6 +981,46 @@ pub(crate) mod tests {
             }
         };
         run_queries(&conn, "after_migrate");
+
+        // 3b. 授权查询层（N6）：临时库里授权全部项目，同样的查询并排比较耗时（只输出数字）
+        conn.execute(
+            "INSERT OR IGNORE INTO project_access (project_path, granted_at_ms)
+             SELECT DISTINCT project_path, 0 FROM sessions WHERE project_path IS NOT NULL AND project_path <> ''",
+            [],
+        )
+        .unwrap();
+        println!("smoke-search: authorized_projects={}", one(&conn, "SELECT COUNT(*) FROM project_access"));
+        let time_ms = |f: &dyn Fn() -> SearchPage| {
+            f(); // 预热一次，再取三次中位
+            let mut v: Vec<f64> = (0..3)
+                .map(|_| {
+                    let t = Instant::now();
+                    let _ = f();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[1]
+        };
+        for text in queries {
+            let plain = || search(&conn, text, &SearchFilter::default(), SearchOrder::Relevance, Page::first(20)).unwrap();
+            let scoped = || {
+                crate::store::access::search(&conn, text, &SearchFilter::default(), SearchOrder::Relevance, Page::first(20)).unwrap()
+            };
+            let (a, b) = (plain(), scoped());
+            println!(
+                "smoke-search: scoped {:?} plain_ms={:.0} scoped_ms={:.0} plain_hits={} scoped_hits={}",
+                text,
+                time_ms(&plain),
+                time_ms(&scoped),
+                a.hits.len(),
+                b.hits.len()
+            );
+        }
+        let plain_list = || list(&conn, &SearchFilter::default(), SearchOrder::Newest, Page::first(20)).unwrap();
+        let scoped_list =
+            || crate::store::access::list(&conn, &SearchFilter::default(), SearchOrder::Newest, Page::first(20)).unwrap();
+        println!("smoke-search: scoped_list plain_ms={:.0} scoped_ms={:.0}", time_ms(&plain_list), time_ms(&scoped_list));
         drop(conn);
 
         // 4. 再采集一次：没有变化的文件不改变索引

@@ -86,7 +86,7 @@
   - Verify: `cargo test … main` 覆盖 spec 的命令场景：列出与设置、不认识的项目返回中文错误、采集进行时设置授权成功、持有换库锁时命令等待而不是在空档里建库（测试里持锁，另一线程调用，放锁后才完成）；字段名与 `types.ts` 逐个核对；`npm run lint`、`npm test`、`npm run build` 通过（`tsconfig.tsbuildinfo` 恢复）；全量通过。
   - Depends on: 2.2
 
-- [ ] 3.2 冒烟加一步
+- [x] 3.2 冒烟加一步
   - Files: `src-tauri/src/store/search_index.rs` 或现有冒烟所在文件（`smoke_search_real_sessions`）
   - Steps: 先向用户确认修改这个冒烟（design D7）；在临时库里授权全部项目，对固定通用查询词分别跑授权查询层和不带授权的查询，输出耗时，只输出数字；仍 `#[ignore]`、`CODETRAIL_SMOKE=1`。用 release 构建运行。
   - Verify: 运行输出两组耗时并记进 `verification.md`；授权层不比不带授权的慢一个数量级以上，否则回设计；默认 `cargo test` 仍跳过它。
