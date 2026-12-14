@@ -170,7 +170,7 @@
 
 ## 4. 集成检查
 
-- [ ] 4.1 端到端：采集、迁移、检索、重建
+- [x] 4.1 端到端：采集、迁移、检索、重建
   - Files: `src-tauri/src/store/ingest.rs` 或 `src-tauri/src/store/search.rs`（测试模块）、`.viberigor/changes/add-keyword-search/verification.md`
   - Steps: 写一个测试，用运行时生成的虚构会话目录依次执行：采集 → 降成第 1 版 → 再次采集（触发迁移）→ 一组固定查询 → 改写一个文件后采集 → 同一组查询 → 重建 → 同一组查询。
   - Verify:

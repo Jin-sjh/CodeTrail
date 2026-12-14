@@ -716,6 +716,98 @@ mod tests {
         assert!(page.hits[0].snippet.contains("ПРИВЕТ"), "{}", page.hits[0].snippet);
     }
 
+    /// 运行时生成的虚构会话：一轮提问（与 sess-orig 的第一轮同一时刻），一次带 Windows 路径的命令和它的输出。
+    fn write_extra_session(path: &std::path::Path, word: &str) {
+        let lines = [
+            format!(
+                r#"{{"isSidechain":false,"cwd":"/work/demo","sessionId":"sess-extra","parentUuid":null,"type":"user","uuid":"u-x1","timestamp":"2026-03-02T10:00:00.000Z","message":{{"role":"user","content":"端到端检索 {} 的问题"}}}}"#,
+                word
+            ),
+            r#"{"isSidechain":false,"cwd":"/work/demo","sessionId":"sess-extra","parentUuid":"u-x1","type":"assistant","uuid":"a-x1","timestamp":"2026-03-05T10:00:01.000Z","message":{"id":"m-x1","role":"assistant","model":"claude-demo-1","content":[{"type":"tool_use","id":"call-x1","name":"Bash","input":{"command":"type D:\\data\\notes.txt"}}]}}"#.to_string(),
+            format!(
+                r#"{{"isSidechain":false,"cwd":"/work/demo","sessionId":"sess-extra","parentUuid":"a-x1","type":"user","uuid":"r-x1","timestamp":"2026-03-05T10:00:02.000Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"call-x1","content":"{} 的输出","is_error":false}}]}}}}"#,
+                word
+            ),
+        ];
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    }
+
+    /// 端到端：采集 → 降成第 1 版 → 再次采集（迁移）→ 检索 → 改写文件后采集 → 检索 → 重建 → 检索。
+    #[test]
+    fn end_to_end_ingest_migrate_search_rewrite_rebuild() {
+        use crate::store::ingest::{ingest_root, rebuild};
+        use crate::store::search_index::assert_index_consistent;
+        let dir = TempDir::new("search_e2e");
+        let root = dir.0.join("projects");
+        let demo = root.join("demo");
+        std::fs::create_dir_all(&demo).unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_code/store");
+        for name in ["sess-orig", "sess-resume", "sess-fork-c", "sess-pure"] {
+            std::fs::copy(fixtures.join(format!("{}.jsonl", name)), demo.join(format!("{}.jsonl", name))).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let extra = demo.join("sess-extra.jsonl");
+        write_extra_session(&extra, "zeta");
+        let db = dir.db();
+        let check = |step: &str| {
+            let conn = Connection::open(&db).unwrap();
+            assert_index_consistent(&conn);
+            let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, 2, "{}", step);
+        };
+        // 文件名、类型、轮次位置、动作位置：自然键，不含库内 id
+        let ask = |text: &str, order: SearchOrder| -> Vec<String> {
+            let conn = Connection::open(&db).unwrap();
+            let page = search(&conn, text, &SearchFilter::default(), order, Page::first(MAX_PAGE)).unwrap();
+            page.hits
+                .iter()
+                .map(|h| {
+                    let file = std::path::Path::new(&h.source_path).file_name().unwrap().to_string_lossy().into_owned();
+                    format!("{}:{}:{}:{:?}", file, h.kind, h.turn_index, h.action_index)
+                })
+                .collect()
+        };
+        let battery = || -> Vec<Vec<String>> {
+            vec![
+                ask("/work/demo", SearchOrder::Relevance),
+                ask("问题", SearchOrder::Relevance),
+                ask("o1.txt", SearchOrder::Newest),
+                ask("D:\\data\\notes.txt", SearchOrder::Oldest),
+                ask("回答 o1", SearchOrder::Oldest),
+                // 与 sess-orig 的第一轮同一时刻：平局靠自然键，库内 id 的先后在重建前后不同
+                ask("问题", SearchOrder::Oldest),
+            ]
+        };
+
+        // 采集，再降成第 1 版
+        assert_eq!(ingest_root(&db, &root, 1).error, None);
+        Connection::open(&db).unwrap().execute_batch(crate::store::schema::DOWNGRADE_V2_TO_V1).unwrap();
+
+        // 再次采集触发迁移：迁移前的内容能搜到
+        assert_eq!(ingest_root(&db, &root, 2).error, None);
+        check("迁移后");
+        let mut zeta = ask("zeta", SearchOrder::Relevance);
+        zeta.sort();
+        assert_eq!(zeta, ["sess-extra.jsonl:action:0:Some(0)", "sess-extra.jsonl:turn:0:None"]);
+        let migrated = battery();
+        assert!(migrated.iter().all(|r| !r.is_empty()), "{:?}", migrated);
+        assert_eq!(migrated[2].len(), 1, "o1.txt 只在有效的那份里出现一次: {:?}", migrated[2]);
+
+        // 改写文件：旧内容搜不到，新内容搜得到
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_extra_session(&extra, "omega");
+        assert_eq!(ingest_root(&db, &root, 3).error, None);
+        check("改写后");
+        assert!(ask("zeta", SearchOrder::Relevance).is_empty());
+        assert_eq!(ask("omega", SearchOrder::Relevance).len(), 2);
+        let before_rebuild = battery();
+
+        // 重建：同一组查询（含相关度平局）得到顺序相同的结果
+        rebuild(&db, &root, 4).unwrap();
+        check("重建后");
+        assert_eq!(battery(), before_rebuild);
+    }
+
     /// 用本机真实会话量迁移、建索引的耗时，库的大小，以及固定通用查询词的效果（design.md D7）。
     ///
     /// 这是“测试不读用户真实数据”这条项目规则的例外，经用户在 N5b 阶段 1 同意，限制与 N2 的冒烟测试相同：
