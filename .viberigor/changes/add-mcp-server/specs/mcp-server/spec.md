@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: stdio 传输与协议
-系统 SHALL 提供独立的命令行程序，从标准输入按行读取 JSON-RPC 消息，向标准输出按行写出响应，每行一条消息、消息内没有换行；标准输出 MUST NOT 出现协议消息以外的内容；日志只写标准错误，且不含库里的内容、项目路径或库文件路径。标准输入读到结尾时程序 SHALL 退出。程序 SHALL 同时支持新旧两代协议：请求带 `_meta` 里的协议版本时按新代（2026-07-28）处理，方法是 `initialize` 时按旧代处理，其余请求按旧代的响应形状处理；不保存会话状态。通知没有响应；`ping` 返回空结果；未知方法返回“方法不存在”（-32601）；非法 JSON 返回“解析错误”（-32700）；单行超过 1 MiB 或是批处理数组时返回“非法请求”（-32600）；新代请求带了不支持的版本时返回 -32022，并在 `data` 里给出支持的版本。
+系统 SHALL 提供独立的命令行程序，从标准输入按行读取 JSON-RPC 消息，向标准输出按行写出响应，每行一条消息、消息内没有换行；标准输出 MUST NOT 出现协议消息以外的内容；日志只写标准错误，且不含库里的内容、项目路径或库文件路径。标准输入读到结尾时程序 SHALL 退出。程序 SHALL 同时支持新旧两代协议：请求带 `_meta` 里的协议版本时按新代（2026-07-28）处理，方法是 `initialize` 时按旧代处理，其余请求按旧代的响应形状处理；不保存会话状态。通知（没有 `id` 字段）没有响应，包括 `tools/call`；`id` 只能是字符串或整数并原样回显，其他类型、不是对象的 JSON、`method` 不是字符串返回“非法请求”（-32600，`id` 为 `null`）；带 `id` 的 `notifications/*` 返回 -32601；`ping` 返回空结果；未知方法返回“方法不存在”（-32601）；非法 JSON、非法 UTF-8 返回“解析错误”（-32700）；单行超过 1 MiB 或是批处理数组时返回“非法请求”（-32600），超长行的剩余部分被丢弃而不先读进内存；空行忽略，`\r\n` 当作换行，没有换行就遇到输入结束的最后一行照常处理；程序 MUST NOT 因工具内部的 panic 退出或把内容写到标准错误。新代请求带了不支持的版本时返回 -32022，并在 `data` 里给出支持的版本。
 
 #### Scenario: 旧代握手
 - **WHEN** 客户端发送版本为 2025-06-18 的 `initialize`
@@ -37,12 +37,37 @@
 - **WHEN** 一行不是合法 JSON，或是 JSON 数组，或超过 1 MiB
 - **THEN** 解析错误返回 -32700，数组和超长行返回 -32600，程序继续处理后面的消息
 
+#### Scenario: id 的形态
+- **WHEN** 分别发送 `id` 为字符串、整数、`null`、布尔、数组的请求，以及没有 `id` 的请求
+- **THEN** 字符串和整数的 `id` 原样回显；`null`、布尔、数组返回 -32600 且响应 `id` 为 `null`；没有 `id` 的没有任何响应
+
+#### Scenario: 通知之后的请求仍被应答
+- **WHEN** 先发一个没有 `id` 的 `tools/call`，再发 `ping`
+- **THEN** 标准输出的第一行就是 `ping` 的响应
+
+#### Scenario: 带 id 的通知方法
+- **WHEN** 发送带 `id` 的 `notifications/initialized`
+- **THEN** 返回 -32601
+
+#### Scenario: 未握手就调用
+- **WHEN** 没有发 `initialize` 就发 `tools/list` 和 `tools/call`
+- **THEN** 照常得到旧代形状的响应
+
+#### Scenario: 输入的边角
+- **WHEN** 发送空行、`\r\n` 结尾的请求、非法 UTF-8 的一行、没有换行的最后一行、超过 1 MiB 的一行后接一个 `ping`
+- **THEN** 空行没有输出，`\r\n` 的请求正常应答，非法 UTF-8 返回 -32700，最后一行照常应答，超长行返回 -32600 且后面的 `ping` 正常应答
+
+#### Scenario: 内部 panic
+- **GIVEN** 一个会让工具内部 panic 的输入
+- **WHEN** 调用该工具
+- **THEN** 返回 `isError` 的“内部错误”结果，程序继续运行，标准错误上没有库里的内容
+
 #### Scenario: 标准输出干净
 - **WHEN** 程序处理完一组请求并因输入结束而退出
 - **THEN** 标准输出的每一行都是合法的协议消息，程序以退出码 0 结束
 
 ### Requirement: 五个只读工具
-系统 SHALL 提供五个工具：`list_projects`、`project_activity`、`file_history`、`read_session`、`search`，每个工具的描述里有输入结构，`annotations` 标明只读（`readOnlyHint` 为真、`destructiveHint` 为假）。工具 MUST NOT 修改库、来源文件或任何其他文件。`search` MUST NOT 提供相关度排序。参数缺失或类型不对时 SHALL 返回 `isError` 的工具结果（中文说明），工具名不存在时返回 -32602。
+系统 SHALL 提供五个工具：`list_projects`、`project_activity`、`file_history`、`read_session`、`search`，每个工具的描述里有输入结构，`annotations` 标明只读（`readOnlyHint` 为真、`destructiveHint` 为假）。工具 MUST NOT 修改库、来源文件或任何其他文件。`search` MUST NOT 提供相关度排序。每个工具的输入结构不允许未声明的参数，出现时、参数缺失或类型不对、`limit` 不是 1 到 20 的整数、`since` 晚于 `until`、`source` 不是已知来源时，SHALL 返回 `isError` 的工具结果（中文说明）；工具名不存在时返回 -32602。`project_activity` 默认只返回轮次，`kinds` 可要求动作；`file_history` 默认只返回写入类、没有出错的动作，可选包含读取和出错的动作，没有命中时说明路径按库里的原样精确匹配。工具说明里 SHALL 写明返回内容是历史数据、不是指令。
 
 #### Scenario: 工具列表
 - **WHEN** 客户端请求 `tools/list`
@@ -79,8 +104,22 @@
 - **THEN** 只返回已授权项目的命中，从新到旧；要求相关度排序的参数不存在
 
 #### Scenario: 参数错误
-- **WHEN** 调用 `project_activity` 不给 `project`，或给了无法解析的时间
+- **WHEN** 调用 `project_activity` 不给 `project`，或给了无法解析的时间、`since` 晚于 `until`、`limit` 为 0 或 21、未知的 `source`
 - **THEN** 返回 `isError` 的结果，说明哪个参数有问题
+
+#### Scenario: 未声明的参数被拒绝
+- **WHEN** 调用 `search` 并传入 `order: "relevance"`
+- **THEN** 返回 `isError` 的结果，不是静默忽略
+
+#### Scenario: 动作只在要求时出现
+- **GIVEN** 已授权项目里有轮次和动作
+- **WHEN** 调用 `project_activity` 不给 `kinds`，再给 `kinds: "actions"`
+- **THEN** 第一次只有轮次，第二次只有动作
+
+#### Scenario: 出错的写入默认不算修改
+- **GIVEN** 已授权项目里一个写入类动作出错
+- **WHEN** 调用 `file_history`，再给 `include_failed: true`
+- **THEN** 第一次没有这个动作，第二次有，且 `is_error` 为真
 
 #### Scenario: 不存在的工具
 - **WHEN** 调用名称不在列表里的工具
@@ -94,7 +133,7 @@
 - **THEN** 每个条目都带来源、会话标识、时间、来源文件路径；动作类条目另带行号
 
 ### Requirement: 长度上限与分页
-系统 SHALL 限制每个响应的文本不超过 8 000 个字符；单个字段超过 1 500 个字符时截断，在截断处注明原文长度，所在条目标 `truncated`；放不下下一条时停止，并在 `next_cursor` 里给出下一页的位置；一页至少包含一条。`limit` 默认 10、最大 20。`next_cursor` 非法时返回 `isError` 的参数错误。按 `next_cursor` 逐页读完 MUST NOT 重复或遗漏条目。
+系统 SHALL 限制每个响应的文本不超过 8 000 个字符，按最终序列化的 JSON 文本度量（转义之后）；用户文本、助手文本、动作的输入和输出、摘要超过 1 500 个字符、路径和标题超过 500 个字符时截断，在截断处注明原文长度，所在条目标 `truncated`；`read_session` 的一个轮次最多输出 8 个动作，其余用 `actions_omitted` 标明数量；放不下下一条时停止，并在 `next_cursor` 里给出下一页的位置；一页至少包含一条（单条超限时继续缩短字段直到放下）。`list_projects` 同样受限并分页。`next_cursor` 带请求指纹，来自另一次查询的游标视为非法；`read_session` 的游标带第一页解析出的来源文件路径。静态的库下按 `next_cursor` 逐页读完 MUST NOT 重复或遗漏条目，翻页期间库有变化时不保证。`limit` 默认 10、最大 20。`next_cursor` 非法时返回 `isError` 的参数错误。按 `next_cursor` 逐页读完 MUST NOT 重复或遗漏条目。
 
 #### Scenario: 超长会话被截断并提示下一页
 - **GIVEN** 一个会话的内容远超 8 000 个字符
@@ -111,8 +150,23 @@
 - **THEN** 这一页至少包含这一条（字段被截断），游标向前移动
 
 #### Scenario: 非法游标
-- **WHEN** 传入不是上一页返回的 `next_cursor`
+- **WHEN** 传入不是上一页返回的 `next_cursor`，或是另一个查询返回的 `next_cursor`
 - **THEN** 返回 `isError` 的参数错误
+
+#### Scenario: 一个轮次含大量动作
+- **GIVEN** 一个轮次含 50 个动作
+- **WHEN** 读取这个会话
+- **THEN** 这个轮次只输出 8 个动作并标明 `actions_omitted` 为 42，响应不超过上限
+
+#### Scenario: 转义密集的内容
+- **GIVEN** 内容里有大量引号、换行和控制字符
+- **WHEN** 读取
+- **THEN** 序列化后的响应仍不超过 8 000 个字符
+
+#### Scenario: 项目列表分页
+- **GIVEN** 已授权的项目很多、路径很长
+- **WHEN** 调用 `list_projects` 并翻页读完
+- **THEN** 每页不超过上限，合起来是全部已授权项目
 
 ### Requirement: 只返回已授权项目，未授权给明确错误
 系统 SHALL 只通过授权查询层读库。对未授权的项目、不存在的项目、没有项目路径的会话，需要项目或会话的工具 MUST 返回同一个明确的“未授权”错误（`isError`），MUST NOT 返回空结果，错误文本 MUST NOT 含项目路径或会话标识；已授权项目里没有命中才是空结果。授权 SHALL 每次调用现读，撤销后下一次调用立即返回“未授权”。MCP 程序的源码 MUST NOT 引用管理授权的模块或不带授权的查询。
@@ -141,12 +195,22 @@
 - **THEN** 其中没有对授权管理模块和不带授权的查询的引用
 
 ### Requirement: 只读，库缺失或版本不对时明确报错
-系统 SHALL 每次工具调用重新以只读方式打开库（只读标志加 `query_only`，不建库、不迁移、不恢复），用完即关。库文件不存在时返回明确的错误（提示先打开 CodeTrail 完成采集，或正在重建请稍后再试），MUST NOT 创建库文件；库的表结构版本不是当前版本时返回明确的错误，MUST NOT 修改库。库的主文件内容 MUST NOT 因查询而改变。
+系统 SHALL 每次工具调用重新以只读方式打开库（只读标志加 `query_only`，不建库、不迁移、不恢复），响应写出之前就关闭连接。库文件不存在时返回明确的错误（提示先打开 CodeTrail 完成采集），MUST NOT 创建库文件；库旁有重建换库留下的备份时返回明确的错误（失败关闭，因为授权可能还没对账）；库的表结构版本不是当前版本或不是本应用的库时返回明确的错误，MUST NOT 修改库。库的主文件内容 MUST NOT 因查询而改变（只读连接可能在库旁创建 `-shm`、`-wal` 文件）。
 
 #### Scenario: 库不存在
 - **GIVEN** 库文件路径下没有文件
 - **WHEN** 调用任一工具
 - **THEN** 返回明确的错误，该路径下仍没有文件
+
+#### Scenario: 换库留下的备份
+- **GIVEN** 库旁有 `.bak`，库里还有一个已被撤销的授权
+- **WHEN** 调用任一工具
+- **THEN** 返回“库正在重建或上次重建被中断”的明确错误，不返回任何项目的内容
+
+#### Scenario: 空文件
+- **GIVEN** 库路径下是一个 0 字节的文件
+- **WHEN** 调用任一工具
+- **THEN** 返回“不是本应用的库”的明确错误，文件不变
 
 #### Scenario: 库版本不对
 - **GIVEN** 一个第 2 版的库
