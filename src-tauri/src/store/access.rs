@@ -64,7 +64,9 @@ pub fn open_readonly(path: &Path) -> Result<Connection, StoreError> {
     if sibling(path, ".bak").exists() {
         return Err(StoreError::RebuildPending);
     }
-    if !path.exists() {
+    // 不是普通文件（不存在、是目录）一律按“没有库”处理：Unix 上只读打开一个目录会成功，到查询时才报 IO 错误，
+    // Windows 上则在打开时就是 CANTOPEN；这里统一，不依赖各平台的表现
+    if !path.is_file() {
         return Err(StoreError::NoDatabase);
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(open_error)?;
