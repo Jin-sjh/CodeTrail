@@ -56,7 +56,7 @@
   - Verify: `cargo test … store::access`：两个写入加一个读取的夹具，默认只返回两个写入、从新到旧，不限制触达类型时三个都在并带 `access`；出错的写入默认不在、`include_failed` 时在且 `is_error` 为真；未授权项目、不存在的项目、空串返回同一个 `NotAuthorized`，授权后同一查询看得到；两个项目都触达同路径的文件时只返回所查项目的；大小写、斜杠写法不同的路径当作不同文件（空结果）；没有项目路径的会话不出现；分页逐页读完等于一次读完；撤销授权后下一次调用立即 `NotAuthorized`。改坏复核：去掉 `AUTHORIZED_ONLY`（只靠上层检查时，直接用未授权项目的名字绕过检查的构造测试要失败）、去掉授权检查、`modified_only` 恒假、`include_failed` 恒真、换成 `NOT IN`，各一次，确认对应测试失败。全量 `cargo test …`。
   - Depends on: 2.1
 
-- [ ] 2.3 读取会话内容
+- [x] 2.3 读取会话内容
   - Files: `src-tauri/src/store/access.rs`
   - Steps:
     - 先写失败的测试，再实现 `access::read_session(conn, source, session_id, source_path, from_turn, limit_turns, caps)`：同一个读事务里找会话——先只在已授权的会话里数匹配（`source`、`source_session_id`，给了 `source_path` 再加它），0 个 → `NotAuthorized`（与会话不存在、没有项目路径、所属项目未授权完全相同，不泄露存在），多于 1 个且没给 `source_path` → `AmbiguousSession`；再按轮次序号读有效轮次（`is_canonical = 1`），每个轮次读它的有效动作。

@@ -12,7 +12,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
-use super::search::{list_in, search_in, Page, Scope, SearchFilter, SearchOrder, SearchPage, AUTHORIZED_ONLY};
+use super::search::{list_in, search_in, Page, Scope, SearchFilter, SearchOrder, SearchPage, AUTHORIZED_ONLY, MAX_PAGE};
 use super::schema::DB_VERSION;
 use super::StoreError;
 
@@ -115,6 +115,206 @@ pub struct FileTouch {
 pub struct FileHistoryPage {
     pub touches: Vec<FileTouch>,
     pub next_offset: Option<u32>,
+}
+
+/// 读取会话时每个字段的长度上限（字符数）；超过上限的部分在 SQL 里就被截掉，不读进内存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadCaps {
+    /// 用户文本、助手文本、动作的输入和输出
+    pub field_chars: usize,
+    /// 标题、工具名、文件路径
+    pub short_chars: usize,
+    /// 每个轮次最多返回几个动作
+    pub max_actions: usize,
+}
+
+/// 截断后的文本：`text` 至多 `上限 + 1` 个字符（多出的一个字符让调用方知道被截过），`chars` 是原文的字符数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Capped {
+    pub text: String,
+    pub chars: usize,
+}
+
+/// 会话元数据：白名单字段。不含 `parent_session_id`、`observed_session_ids`、`diagnostics`、`git_branch`、`models`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionMeta {
+    pub source: String,
+    pub session_id: String,
+    pub project_path: Option<String>,
+    pub title: Option<Capped>,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActionRead {
+    pub action_index: i64,
+    pub tool_name: Capped,
+    pub input: Capped,
+    pub output: Option<Capped>,
+    pub files: Vec<Capped>,
+    pub is_error: Option<bool>,
+    pub time_ms: Option<i64>,
+}
+
+/// 一个有效轮次。没有 `origin_session_id`：它可能是别的（未授权）会话的标识。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TurnRead {
+    pub turn_index: i64,
+    pub source_line: Option<i64>,
+    pub time_ms: Option<i64>,
+    pub user_text: Option<Capped>,
+    pub assistant_text: Option<Capped>,
+    pub actions: Vec<ActionRead>,
+    /// 超出 `max_actions` 被省略的动作数
+    pub actions_omitted: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionRead {
+    pub session: SessionMeta,
+    /// 找到的会话所在的来源文件；翻页时带上它，会话标识重复也不会变成歧义
+    pub source_path: String,
+    pub turns: Vec<TurnRead>,
+    /// 下一页从哪个轮次序号开始；空表示读完了
+    pub next_turn: Option<i64>,
+}
+
+/// 读取一个会话的内容（N7 design D6）：返回有效的轮次和动作，按轮次序号分页。
+///
+/// 在同一个读事务里先在已授权的会话里按 `(source, session_id[, source_path])` 找会话：
+/// 0 个（会话不存在、没有项目路径、项目未授权都一样）→ `NotAuthorized`；多于 1 个且没给 `source_path` →
+/// `AmbiguousSession`（只在已授权的会话里数，所以不会泄露未授权会话的存在）。
+/// 字段长度在 SQL 里截断（`ReadCaps`），不把整个字段读进内存；`from_turn` 是起始轮次序号，
+/// 复制来的轮次（有效份在别的会话）不出现，序号可能跳号。
+pub fn read_session(
+    conn: &Connection,
+    source: &str,
+    session_id: &str,
+    source_path: Option<&str>,
+    from_turn: i64,
+    limit_turns: u32,
+    caps: ReadCaps,
+) -> Result<SessionRead, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let sql = format!(
+        "SELECT s.id, s.source, s.source_session_id, s.project_path, substr(s.title, 1, ?3), length(s.title),
+                s.started_at_ms, s.ended_at_ms, s.source_path
+           FROM sessions s
+          WHERE s.source = ?1 AND s.source_session_id = ?2 AND (?4 IS NULL OR s.source_path = ?4)
+            AND {authorized}
+          ORDER BY s.source_path
+          LIMIT 2",
+        authorized = AUTHORIZED_ONLY
+    );
+    let short = caps.short_chars as i64 + 1;
+    let mut found: Vec<(i64, SessionMeta, String)> = tx
+        .prepare(&sql)?
+        .query_map(rusqlite::params![source, session_id, short, source_path], |r| {
+            let title = match r.get::<_, Option<String>>(4)? {
+                Some(text) => Some(Capped { text, chars: r.get::<_, i64>(5)? as usize }),
+                None => None,
+            };
+            Ok((
+                r.get(0)?,
+                SessionMeta {
+                    source: r.get(1)?,
+                    session_id: r.get(2)?,
+                    project_path: r.get(3)?,
+                    title,
+                    started_at_ms: r.get(6)?,
+                    ended_at_ms: r.get(7)?,
+                },
+                r.get(8)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let (row_id, session, path) = match found.len() {
+        0 => return Err(StoreError::NotAuthorized),
+        1 => found.remove(0),
+        _ => return Err(StoreError::AmbiguousSession),
+    };
+    let (turns, next_turn) = read_turns(&tx, row_id, from_turn, limit_turns, caps)?;
+    Ok(SessionRead { session, source_path: path, turns, next_turn })
+}
+
+/// 读一个会话的有效轮次和动作；SQL 自带授权条件，不依赖调用方先检查过会话（测试直接调用它）。
+pub(in crate::store) fn read_turns(
+    conn: &Connection,
+    session_row: i64,
+    from_turn: i64,
+    limit_turns: u32,
+    caps: ReadCaps,
+) -> Result<(Vec<TurnRead>, Option<i64>), StoreError> {
+    let limit = limit_turns.clamp(1, MAX_PAGE);
+    let field = caps.field_chars as i64 + 1;
+    let short = caps.short_chars as i64 + 1;
+    let capped = |text: Option<String>, chars: Option<i64>| text.map(|text| Capped { text, chars: chars.unwrap_or(0) as usize });
+    let sql = format!(
+        "SELECT t.id, t.idx, t.source_line, t.started_at_ms,
+                substr(t.user_text, 1, ?3), length(t.user_text), substr(t.assistant_text, 1, ?3), length(t.assistant_text)
+           FROM turns t JOIN sessions s ON s.id = t.session_id
+          WHERE t.session_id = ?1 AND t.is_canonical = 1 AND t.idx >= ?2 AND {authorized}
+          ORDER BY t.idx
+          LIMIT ?4",
+        authorized = AUTHORIZED_ONLY
+    );
+    let mut rows: Vec<(i64, TurnRead)> = conn
+        .prepare(&sql)?
+        .query_map(rusqlite::params![session_row, from_turn, field, i64::from(limit) + 1], |r| {
+            Ok((
+                r.get(0)?,
+                TurnRead {
+                    turn_index: r.get(1)?,
+                    source_line: r.get(2)?,
+                    time_ms: r.get(3)?,
+                    user_text: capped(r.get(4)?, r.get(5)?),
+                    assistant_text: capped(r.get(6)?, r.get(7)?),
+                    actions: Vec::new(),
+                    actions_omitted: 0,
+                },
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let next_turn = if rows.len() > limit as usize { rows.pop().map(|(_, t)| t.turn_index) } else { None };
+
+    let mut count = conn.prepare("SELECT COUNT(*) FROM actions WHERE turn_id = ?1 AND is_canonical = 1")?;
+    let mut list = conn.prepare(
+        "SELECT a.id, a.idx, substr(a.tool_name, 1, ?2), length(a.tool_name), substr(a.input, 1, ?3), length(a.input),
+                substr(a.output, 1, ?3), length(a.output), a.is_error, coalesce(a.started_at_ms, ?5)
+           FROM actions a WHERE a.turn_id = ?1 AND a.is_canonical = 1 ORDER BY a.idx LIMIT ?4",
+    )?;
+    let mut files = conn.prepare("SELECT substr(path, 1, ?2), length(path) FROM file_touches WHERE action_id = ?1 ORDER BY idx LIMIT 20")?;
+    let mut turns = Vec::with_capacity(rows.len());
+    for (turn_id, mut turn) in rows {
+        let total: i64 = count.query_row([turn_id], |r| r.get(0))?;
+        let mut actions = Vec::new();
+        let mapped = list.query_map(rusqlite::params![turn_id, short, field, caps.max_actions as i64, turn.time_ms], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                ActionRead {
+                    action_index: r.get(1)?,
+                    tool_name: Capped { text: r.get(2)?, chars: r.get::<_, i64>(3)? as usize },
+                    input: Capped { text: r.get(4)?, chars: r.get::<_, i64>(5)? as usize },
+                    output: capped(r.get(6)?, r.get(7)?),
+                    files: Vec::new(),
+                    is_error: r.get::<_, Option<i64>>(8)?.map(|v| v != 0),
+                    time_ms: r.get(9)?,
+                },
+            ))
+        })?;
+        for item in mapped {
+            let (action_id, mut action) = item?;
+            action.files = files
+                .query_map(rusqlite::params![action_id, short], |r| Ok(Capped { text: r.get(0)?, chars: r.get::<_, i64>(1)? as usize }))?
+                .collect::<Result<_, _>>()?;
+            actions.push(action);
+        }
+        turn.actions_omitted = (total as usize).saturating_sub(actions.len());
+        turn.actions = actions;
+        turns.push(turn);
+    }
+    Ok((turns, next_turn))
 }
 
 /// 某个项目里某个文件被触达的历史（N7 design D6）。
@@ -402,6 +602,193 @@ mod tests {
         assert!(page.touches.is_empty());
         let ok = file_history_rows(&conn, "/p/alpha", "src/a.rs", false, true, Page::first(5)).unwrap();
         assert_eq!(ok.touches.len(), 5, "同一函数对已授权项目有行，说明上一条断言不是空转");
+    }
+
+    // ── read_session（N7 任务 2.3）──
+
+    mod rs {
+        use super::*;
+        use crate::store::search::tests::{add_action, add_session, add_turn, sync};
+
+        pub const CAPS: ReadCaps = ReadCaps { field_chars: 1500, short_chars: 500, max_actions: 8 };
+
+        /// alpha（已授权）：会话 a1 有 4 个有效轮次（序号 0、1、2、4；3 是复制，有效份在别的会话）；
+        /// 轮次 1 有两个动作；beta（未授权）：会话 b1；没有项目路径的会话 n1；
+        /// 另一份来源里的同标识会话 a1（在 alpha、已授权）和 b1（在 beta、未授权）用于重复标识的场景。
+        pub fn fixture(name: &str) -> (TempDir, Connection) {
+            let dir = TempDir::new(name);
+            let mut conn = schema::open(&dir.db()).unwrap();
+            let a = add_session(&conn, "a1.jsonl", "claude_code", "/p/alpha");
+            conn.execute("UPDATE sessions SET source_session_id = 'a1', title = '修复解析', started_at_ms = 1000, ended_at_ms = 9000, git_branch = 'secret-branch', parent_session_id = 'parent-x' WHERE id = ?1", [a]).unwrap();
+            let t0 = add_turn(&conn, a, 0, 1, Some(1000), "问题零", true);
+            conn.execute("UPDATE turns SET assistant_text = '回答零', origin_session_id = 'origin-x' WHERE id = ?1", [t0]).unwrap();
+            let t1 = add_turn(&conn, a, 1, 2, Some(2000), "问题一", true);
+            add_action(&conn, t1, 0, 3, Some(2100), "Edit", r#"{"file_path":"src/a.rs"}"#, "ok", &["src/a.rs"]);
+            let bad = add_action(&conn, t1, 1, 4, Some(2200), "Bash", r#"{"command":"cargo test"}"#, "boom", &[]);
+            conn.execute("UPDATE actions SET is_error = 1 WHERE id = ?1", [bad]).unwrap();
+            add_turn(&conn, a, 2, 5, Some(3000), "问题二", true);
+            add_turn(&conn, a, 3, 6, Some(3500), "复制来的轮次", false);
+            add_turn(&conn, a, 4, 7, Some(4000), "问题四", true);
+            let b = add_session(&conn, "b1.jsonl", "codex", "/p/beta");
+            conn.execute("UPDATE sessions SET source_session_id = 'b1' WHERE id = ?1", [b]).unwrap();
+            add_turn(&conn, b, 0, 1, Some(1500), "beta 的内容", true);
+            conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'n1.jsonl', 'ok', 0)", []).unwrap();
+            let fid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+                 VALUES (?1, 'claude_code', 'n1', NULL, '[]', '[]', '[]', 'complete', 1, 'n1.jsonl')",
+                [fid],
+            )
+            .unwrap();
+            let n = conn.last_insert_rowid();
+            add_turn(&conn, n, 0, 1, Some(1), "无项目的内容", true);
+            sync(&mut conn);
+            set_project_access(&mut conn, "/p/alpha", true, 1).unwrap();
+            (dir, conn)
+        }
+
+        pub fn read(conn: &Connection, source: &str, sid: &str, path: Option<&str>, from: i64, limit: u32) -> Result<SessionRead, StoreError> {
+            read_session(conn, source, sid, path, from, limit, CAPS)
+        }
+    }
+
+    #[test]
+    fn read_session_pages_through_every_canonical_turn_with_its_actions() {
+        let (_d, conn) = rs::fixture("rs_paging");
+        let mut all = Vec::new();
+        let mut from = 0;
+        loop {
+            let r = rs::read(&conn, "claude_code", "a1", None, from, 2).unwrap();
+            assert!(r.turns.len() <= 2);
+            all.extend(r.turns.clone());
+            match r.next_turn {
+                Some(n) => {
+                    assert!(n > from);
+                    from = n;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(all.iter().map(|t| t.turn_index).collect::<Vec<_>>(), [0, 1, 2, 4], "复制来的轮次 3 不出现");
+        assert_eq!(all[1].actions.len(), 2);
+        assert_eq!(all[0].user_text.as_ref().unwrap().text, "问题零");
+        assert_eq!(all[0].assistant_text.as_ref().unwrap().text, "回答零");
+        assert_eq!(all[1].actions[0].files.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["src/a.rs"]);
+        assert_eq!(all[1].actions[1].is_error, Some(true));
+        let whole = rs::read(&conn, "claude_code", "a1", None, 0, 50).unwrap();
+        assert_eq!(whole.turns, all, "逐页读完等于一次读完");
+        assert_eq!(whole.next_turn, None);
+    }
+
+    #[test]
+    fn read_session_returns_session_metadata_from_a_whitelist() {
+        let (_d, conn) = rs::fixture("rs_meta");
+        let r = rs::read(&conn, "claude_code", "a1", None, 0, 5).unwrap();
+        assert_eq!(r.source_path, "a1.jsonl");
+        let json = serde_json::to_value(&r).unwrap();
+        let mut keys: Vec<_> = json["session"].as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["ended_at_ms", "project_path", "session_id", "source", "started_at_ms", "title"]);
+        let text = json.to_string();
+        for leaked in ["secret-branch", "parent-x", "origin-x"] {
+            assert!(!text.contains(leaked), "不应出现 {leaked}");
+        }
+        assert_eq!(r.session.project_path.as_deref(), Some("/p/alpha"));
+        assert_eq!((r.session.started_at_ms, r.session.ended_at_ms), (Some(1000), Some(9000)));
+    }
+
+    #[test]
+    fn read_session_unauthorized_unknown_and_unowned_sessions_give_the_same_error() {
+        let (_d, mut conn) = rs::fixture("rs_unauth");
+        let cases = [("codex", "b1"), ("claude_code", "nope"), ("claude_code", "n1")];
+        for (src, sid) in cases {
+            let r = rs::read(&conn, src, sid, None, 0, 5);
+            assert!(matches!(r, Err(StoreError::NotAuthorized)), "{src}/{sid}: {:?}", r.map(|_| ()));
+        }
+        set_project_access(&mut conn, "/p/beta", true, 2).unwrap();
+        let ok = rs::read(&conn, "codex", "b1", None, 0, 5).unwrap();
+        assert_eq!(ok.turns.len(), 1, "授权后同一调用看得到");
+        set_project_access(&mut conn, "/p/beta", false, 3).unwrap();
+        assert!(matches!(rs::read(&conn, "codex", "b1", None, 0, 5), Err(StoreError::NotAuthorized)), "撤销后立即不可见");
+        // 没有项目路径的会话：授权任何项目都不会让它可见
+        assert!(matches!(rs::read(&conn, "claude_code", "n1", None, 0, 5), Err(StoreError::NotAuthorized)));
+    }
+
+    #[test]
+    fn read_session_duplicate_ids_are_counted_among_authorized_sessions_only() {
+        let (_d, mut conn) = rs::fixture("rs_dup");
+        // 第二个来源文件里同标识 a1：先放在未授权项目，再放进已授权项目
+        let other = crate::store::search::tests::add_session(&conn, "a1_copy.jsonl", "claude_code", "/p/beta");
+        conn.execute("UPDATE sessions SET source_session_id = 'a1' WHERE id = ?1", [other]).unwrap();
+        crate::store::search::tests::add_turn(&conn, other, 0, 1, Some(10), "beta 里的同标识会话", true);
+        let r = rs::read(&conn, "claude_code", "a1", None, 0, 5).unwrap();
+        assert_eq!(r.source_path, "a1.jsonl", "另一个属于未授权项目，直接返回已授权的那个");
+        assert!(matches!(rs::read(&conn, "claude_code", "a1", Some("a1_copy.jsonl"), 0, 5), Err(StoreError::NotAuthorized)), "指向未授权会话");
+
+        set_project_access(&mut conn, "/p/beta", true, 2).unwrap();
+        assert!(matches!(rs::read(&conn, "claude_code", "a1", None, 0, 5), Err(StoreError::AmbiguousSession)));
+        let first = rs::read(&conn, "claude_code", "a1", Some("a1.jsonl"), 0, 5).unwrap();
+        let second = rs::read(&conn, "claude_code", "a1", Some("a1_copy.jsonl"), 0, 5).unwrap();
+        assert_eq!(first.session.project_path.as_deref(), Some("/p/alpha"));
+        assert_eq!(second.session.project_path.as_deref(), Some("/p/beta"));
+        assert_eq!(second.turns[0].user_text.as_ref().unwrap().text, "beta 里的同标识会话");
+    }
+
+    #[test]
+    fn read_session_caps_the_actions_of_a_turn_and_reports_the_omitted_count() {
+        let (_d, conn) = rs::fixture("rs_actions");
+        let t = conn.query_row("SELECT id FROM turns WHERE user_text = '问题二'", [], |r| r.get::<_, i64>(0)).unwrap();
+        for i in 0..50 {
+            crate::store::search::tests::add_action(&conn, t, i, 100 + i, Some(3000 + i), "Read", "{}", "ok", &[]);
+        }
+        let r = rs::read(&conn, "claude_code", "a1", None, 2, 1).unwrap();
+        assert_eq!(r.turns[0].actions.len(), 8);
+        assert_eq!(r.turns[0].actions_omitted, 42);
+        assert_eq!(r.turns[0].actions.iter().map(|a| a.action_index).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>(), "保留前面的动作");
+    }
+
+    #[test]
+    fn read_session_truncates_long_fields_in_sql_and_reports_the_original_length() {
+        let (_d, conn) = rs::fixture("rs_caps");
+        let long = "字".repeat(20_000);
+        conn.execute("UPDATE turns SET user_text = ?1 WHERE user_text = '问题二'", [&long]).unwrap();
+        conn.execute("UPDATE sessions SET title = ?1 WHERE source_session_id = 'a1'", [&"题".repeat(5000)]).unwrap();
+        let t = conn.query_row("SELECT id FROM turns WHERE user_text = ?1", [&long], |r| r.get::<_, i64>(0)).unwrap();
+        crate::store::search::tests::add_action(&conn, t, 0, 100, Some(1), "Write", &long, &long, &["p/".repeat(1000).as_str()]);
+        let r = rs::read(&conn, "claude_code", "a1", None, 2, 1).unwrap();
+        let turn = &r.turns[0];
+        let u = turn.user_text.as_ref().unwrap();
+        assert_eq!((u.text.chars().count(), u.chars), (1501, 20_000));
+        let a = &turn.actions[0];
+        assert_eq!((a.input.text.chars().count(), a.input.chars), (1501, 20_000));
+        assert_eq!((a.output.as_ref().unwrap().text.chars().count(), a.output.as_ref().unwrap().chars), (1501, 20_000));
+        assert_eq!((a.files[0].text.chars().count(), a.files[0].chars), (501, 2000));
+        let title = r.session.title.as_ref().unwrap();
+        assert_eq!((title.text.chars().count(), title.chars), (501, 5000));
+        // 没超长的字段原样返回
+        let short = rs::read(&conn, "claude_code", "a1", None, 0, 1).unwrap();
+        assert_eq!(short.turns[0].user_text, Some(Capped { text: "问题零".into(), chars: 3 }));
+    }
+
+    #[test]
+    fn read_session_skips_actions_that_are_not_the_canonical_copy() {
+        let (_d, conn) = rs::fixture("rs_copy_action");
+        let t = conn.query_row("SELECT id FROM turns WHERE user_text = '问题一'", [], |r| r.get::<_, i64>(0)).unwrap();
+        let copy = crate::store::search::tests::add_action(&conn, t, 2, 50, Some(2300), "Edit", "{}", "副本", &[]);
+        conn.execute("UPDATE actions SET is_canonical = 0, is_copy = 1 WHERE id = ?1", [copy]).unwrap();
+        let r = rs::read(&conn, "claude_code", "a1", None, 1, 1).unwrap();
+        assert_eq!(r.turns[0].actions.iter().map(|a| a.action_index).collect::<Vec<_>>(), [0, 1], "副本动作不出现，也不计入省略数");
+        assert_eq!(r.turns[0].actions_omitted, 0);
+    }
+
+    #[test]
+    fn read_session_query_has_its_own_authorization_condition() {
+        // 绕过会话查找：直接用未授权会话的内部 id 读轮次，也读不到内容
+        let (_d, conn) = rs::fixture("rs_inner");
+        let beta_id: i64 = conn.query_row("SELECT id FROM sessions WHERE source_session_id = 'b1'", [], |r| r.get(0)).unwrap();
+        let alpha_id: i64 = conn.query_row("SELECT id FROM sessions WHERE source_session_id = 'a1'", [], |r| r.get(0)).unwrap();
+        assert!(read_turns(&conn, beta_id, 0, 5, rs::CAPS).unwrap().0.is_empty());
+        assert!(!read_turns(&conn, alpha_id, 0, 5, rs::CAPS).unwrap().0.is_empty(), "同一函数对已授权会话有行");
     }
 
     // ── open_readonly（N7 任务 2.1）──
