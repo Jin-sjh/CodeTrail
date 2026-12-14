@@ -16,7 +16,7 @@ pub(crate) const REBUILD_MIN_STALE: usize = 1000;
 /// 一次同步的结果，供测试和冒烟运行核对。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct RefreshCounts {
-    /// 删除的过期单元数（整体重建时是重建前的全部单元数）。
+    /// 删除的过期单元数（复用之后剩下的那些）。
     pub removed: usize,
     /// 新建的单元数（同时写进索引），不含被复用替代的。
     pub created: usize,

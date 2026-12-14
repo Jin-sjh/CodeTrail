@@ -40,7 +40,35 @@
 
 ## 规格一致性
 
-<`vr-spec-verify` 的汇总表、问题清单和结论。CRITICAL 写明如何修复；WARNING 写明已修复或留待用户确认的理由。检查不可用而改为手工检查时在这里注明。>
+2026-12-14 用 `vr-spec-verify` 检查：只读了 proposal、design、tasks、两份规格变更和 `src-tauri/src/store/` 的代码，按测试函数名核对场景覆盖。没有运行测试或构建，所以这份结论不能代替回归验证。
+
+| 维度 | 状态 |
+|---|---|
+| 完整性 | 13/13 个任务已打勾；规格变更里有 8 条需求（trace-search 新增 6 条，trace-store 修改 2 条），没有删除或改名的需求，8 条在代码里都找得到 |
+| 正确性 | 8/8 条需求有对应实现：`schema.rs:134-222`（第 2 版、迁移、降级）、`search_index.rs:30-140`（同步与复用）、`ingest.rs:195-202`（采集和重建接入同步）、`search.rs:122-366`（切词、`search`、`list`、片段）。29 个场景（trace-search 21 个，trace-store 8 个）都有对应的测试；1 个场景的规格文字比实现绝对（见 WARNING） |
+| 一致性 | design 的 D1–D8 都照做了，没有发现违背设计决定的地方；有 2 处小的代码问题（见 SUGGESTION） |
+
+### CRITICAL
+
+无。
+
+### WARNING
+
+1. **实现可能偏离规格：「会话追加内容后再采集」没有排除没有身份的轮次。** 规格 `specs/trace-search/spec.md:24` 说“原来那些轮次和动作的检索单元标识不变”。但按 design D1/D3，`record_id` 为空的轮次 `ident` 也为空（`search_index.rs:59`），不会被复用（`search_index.rs:99`），每次文件重写都会换新 id、重新写索引。解析器里的隐式轮次就没有 `record_id`（`trace/claude_code.rs:787` 的测试断言了这一点）。测试 `rows_without_identity_are_not_reused` 和 `index_follows_new_and_rewritten_files` 验证的也正是这个排除，只比较有身份的单元。实现与设计一致，是规格写得太绝对。**建议**：同步进主规格之前，把 `specs/trace-search/spec.md:24` 改为“原来那些有跨文件身份的轮次（有记录标识）和动作，检索单元标识不变、不重新写索引；没有记录标识的轮次换新的单元”。改规格文字需要用户确认。
+
+### SUGGESTION
+
+1. `search_index.rs:19` 字段注释写“整体重建时是重建前的全部单元数”，但 2.3 之后整体重建也只删剩下的过期单元（`search_index.rs:121-123`），`removed` 统计的是过期单元数（2.3 记录里 `many_stale…` 的期望已改为 (12, 12)）。建议把注释改为“删除的过期单元数（不含被复用的）”。
+2. `schema.rs:220` 迁移时写的版本号是字面量 `2`，新建库那条分支用的是 `DB_VERSION`（`schema.rs:204`）。现在两者相等。建议改成具名的目标版本（例如 `const V2: i64 = 2`），或加注释说明这里故意写死成迁移的目标版本：以后 `DB_VERSION` 升到 3 时，这一步仍应写 2，再由下一步迁移接着升。
+
+### 处理
+
+- WARNING 1：已修复。规格场景改为“有记录标识的轮次和全部动作标识不变，没有记录标识的轮次换新单元”，与 design D1/D3 和用户选择复用时说明的限制一致。
+- SUGGESTION 1、2：已修复。注释改为“删除的过期单元数（复用之后剩下的那些）”；迁移的目标版本改成具名常量 `V2`，注释写明以后升版本时这一步仍写 2。
+
+### 结论
+
+没有 CRITICAL 问题；1 个 WARNING（规格文字，需用户确认后改规格，不需要改代码），2 个 SUGGESTION。这份检查没有运行测试，验收仍要以“回归验证”一节的实际运行结果为准。
 
 ## 回归验证
 
@@ -48,23 +76,34 @@
 
 | 类别 | 命令 | 结果 | 新增失败 | 历史遗留 |
 |---|---|---|---|---|
-| 静态检查 | | | | |
-| 单元 | | | | |
-| 集成 | | | | |
-| 兼容性回归 | | | | |
-| 端到端 | | | | |
-| 性能与安全 | | | | |
+| 静态检查 | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`；`cargo check …`；`npm run lint` | clippy 警告位置与基线相同（`main.rs` 16 处、`security.rs` 8 处，全部是历史警告）；check 通过；lint 通过 | 无 | clippy 的历史警告 |
+| 单元 | `cargo test --manifest-path src-tauri/Cargo.toml`；`npm test` | Rust 243 通过、3 忽略（3 个冒烟测试，默认跳过）；前端 4 个文件 27 通过 | 无 | 无 |
+| 集成 | 同上（`store::ingest`、`store::schema` 的测试走真实的采集、迁移与重建路径，库在临时目录） | 通过 | 无 | 无 |
+| 兼容性回归 | 迁移相关测试；用 Python 自带的 SQLite 3.49.1 独立执行 `trace-schema.md` 里的降级 SQL | 第 1 版原地迁移、迁移失败回滚、已迁移不再迁移、更新版本拒绝打开、中间版本的第 2 版库修复，测试都通过；文档里的降级 SQL 与代码常量逐行相同，在独立的 SQLite 上执行后版本为 1、结构与新建的第 1 版相同、`integrity_check` 为 ok | 无 | 无 |
+| 端到端 | `end_to_end_ingest_migrate_search_rewrite_rebuild`；`npm run build` | 通过；build 通过（只有历史的代码块体积提示） | 无 | 无 |
+| 性能与安全 | release 冒烟运行（3.4，数字见上）；`secrets_never_reach_the_database_in_plain_text`；独立审查 | 一次增量采集 2.4 s，没有变化时的同步 0.29 s，长词查询第一页 22–126 ms，短词 0.6 s 左右；虚构密钥搜不到、检索文本里也没有；审查没有发现安全问题 | 无 | 无 |
 
-没有运行的类别写明原因。
+前端没有改动，`npm run lint`、`npm test`、`npm run build` 在审查修复之前的 HEAD（a6b3853）上运行；审查修复只动了 `src-tauri/src/store/`，Rust 的检查在修复之后重新运行。CI 在推送后运行（本地是 Windows，其他两个平台待 CI）。
 
 ## 审查
 
 | 意见 | 来源 | 处理 |
 |---|---|---|
+| 规格场景「会话追加内容后再采集」写得比实现绝对 | 规格一致性 WARNING 1 | 已修复规格文字（见上） |
+| `RefreshCounts.removed` 注释过时；迁移写版本号用字面量 | 规格一致性 SUGGESTION 1、2 | 已修复 |
+| W1 查询里有 NUL 时全文查询报错 `unterminated string` | 独立审查（复现） | 核实属实，规格要求输入只当字面词、不报错。控制字符改为和空白一样做分隔，只有控制字符时是空查询。新测试 `control_characters_separate_terms` 先失败后通过；改坏复核：去掉控制字符分隔 → 失败 |
+| W2 任务 2.3 之前的提交写出的第 2 版库没有 `ident` 列，之后每次采集都失败 | 独立审查（复现） | 核实属实。这些提交只在本地，但开发期间可能用它们打开过真实的库。`schema::open` 遇到第 2 版且检索单元表没有 `ident` 时，在一个事务里删掉三个检索对象、按现在的结构重建（内容表不动）。新测试 `intermediate_v2_database_is_repaired`（结构与新建相同、内容不变、索引一致、第二次打开不再重建）先失败后通过；改坏复核：去掉修复分支 → 失败；条件写反 → 2 个失败 |
+| W3 短词只对 ASCII 不分大小写，长词按 Unicode | 独立审查（复现） | 核实属实，规格只要求英文不分大小写，`trace-schema.md` 已写明这一限制。改成 Unicode 需要注册自定义函数（rusqlite 的 `functions` 特性）或在 Rust 里逐行比较，不在本次范围，留作已知限制 |
+| S1 短词和结构化查询全表扫描，随数据线性增长 | 独立审查（实测） | 设计的 Risks 已列；冒烟实测短词 0.6 s 左右，接受，数据增长时再看 |
+| S2 两个进程同时打开第 1 版的库，后一个可能报“库升级失败” | 独立审查 | 库不会损坏，应用内采集串行；N7 加只读打开时再处理，写进 design Compatibility |
+| S3 同一文件里两轮都没有行号时，平局落到库内 id | 独立审查 | 已修复：自然键在行号之后加轮次位置。新测试 `turns_without_lines_are_ordered_by_position` 先失败后通过；改坏复核：去掉轮次位置 → 失败 |
+| S4 Rust 与 FTS5 的 Unicode 小写不一致时片段退回开头；片段对大正文各建两次字符数组 | 独立审查 | 极少见，接受 |
+
+独立审查：子 agent 只拿到代码范围（3b1af80..HEAD）和需求（需求文档 N5b 节、proposal、规格变更），没有本人的结论；在仓库外的副本里用虚构数据复现，没有读取用户数据，没有运行冒烟测试。它核对过、没有发现问题的部分：同步与复用的正确性、迁移的原子性、参数绑定、查询语法转义、时间区间、分页、密钥。
 
 ## QA
 
-<实测的路径和结果。没有浏览器工具时写“未做真实浏览器验证”，并写明用什么代替。>
+这次只做 `store` 模块的库函数，没有 Tauri 命令和界面（用户在阶段 1 确定，留给 N7、N8），所以没有可以在应用里实测的路径，未做真实浏览器验证。代替的是：端到端测试走完采集、迁移、检索、改写、重建的全路径；release 冒烟运行在本机真实会话量上走了迁移、检索、增量采集、重采和全量重采（临时库，只输出数字）。没有用这一版打开真实的 `trace.db`。
 
 ## 验收条件
 
@@ -72,10 +111,25 @@
 
 | 验收条件 | 证据（测试名、命令输出或可观察结果） | 结论 |
 |---|---|---|
+| 1 新库版本 2，带检索单元表和 trigram 索引 | `new_db_uses_wal_current_version_and_foreign_keys`、`new_db_has_search_objects` | 通过 |
+| 2 第 1 版库迁移：内容不变、有效份都有单元、迁移前的内容能搜到；失败时仍是第 1 版 | `v1_database_is_migrated_in_place`、`failed_migration_leaves_the_v1_database_untouched`、`migrated_database_is_not_migrated_again`；端到端测试迁移后搜到迁移前的内容 | 通过 |
+| 3 更新的版本拒绝打开、库不变 | `newer_db_version_is_refused_without_changes`（使用 `DB_VERSION + 1`） | 通过 |
+| 4 改写后旧内容搜不到、新内容搜得到、不重复；重建后结果一致；来源已不存在仍能搜到 | `index_follows_new_and_rewritten_files`、`rebuild_carries_the_same_index`、`units_of_a_deleted_source_stay`、`copies_missing_sources_and_filters`、端到端测试 | 通过 |
+| 5 中文、英文、函数名、路径、报错各能搜到；两个字的词也能 | `every_kind_of_content_is_found`、`two_character_terms_are_found` | 通过 |
+| 6 只返回有效的那份 | `copies_missing_sources_and_filters`、`stale_units_are_not_listed`、端到端测试（`o1.txt` 只出现一次） | 通过 |
+| 7 过滤、按时间排序、分页不重不漏 | 3.2 的 8 个测试（项目、来源、时间半开区间、文件路径、排序、分页）、`copies_missing_sources_and_filters` | 通过 |
+| 8 结果带来源、会话、位置、时间和片段 | `hits_carry_location_and_matching_snippet` | 通过 |
+| 9 密钥原文搜不到、检索文本里也没有 | `secrets_never_reach_the_database_in_plain_text`（每个虚构密钥 `instr` 为 0、`MATCH` 为 0） | 通过 |
+| 10 真实数据冒烟：耗时、大小、固定查询词，只输出数字，临时库删除 | `smoke_search_real_sessions`，release 运行的数字见“冒烟运行的数字” | 通过 |
+| 11 测试全过、clippy 不新增、前端三项通过、不新增依赖 | 见“回归验证”；`Cargo.toml` 在本任务没有改动 | 通过 |
 
 ## 未覆盖的范围
 
-<没有验证到的行为、环境或数据，以及原因。>
+- 没有在应用里实际打开真实的 `trace.db`：本次没有命令和界面，迁移真实库会让旧版本应用无法打开它；冒烟运行在临时库里用同样的数据量代替。
+- macOS、Linux 本地没有运行，靠推送后的 CI。
+- 两个进程同时迁移（审查 S2）、只读不迁移的打开方式：留给 N7。
+- 短词对非 ASCII 字母区分大小写（审查 W3）：已知限制，写在 `trace-schema.md`。
+- 数据量远大于本机（3 万个单元）时的查询耗时没有测，短词和结构化查询随数据线性增长。
 
 ## 交付
 

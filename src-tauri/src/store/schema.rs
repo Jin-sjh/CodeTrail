@@ -205,9 +205,31 @@ pub fn open(path: &Path) -> Result<Connection, StoreError> {
             tx.commit()?;
         }
         1 => migrate_v1_to_v2(&mut conn)?,
+        V2 if !search_units_has_identity(&conn)? => repair_interim_v2(&mut conn)?,
         _ => {}
     }
     Ok(conn)
+}
+
+/// 第 1 版迁移的目标版本。以后 `DB_VERSION` 升到 3 时，这一步仍写 2，再由下一步迁移接着升。
+const V2: i64 = 2;
+
+/// 检索单元表有没有 `ident` 列。开发中间版本写出的第 2 版库没有（N5b 任务 2.3 之前）。
+fn search_units_has_identity(conn: &Connection) -> Result<bool, StoreError> {
+    let n: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pragma_table_info('search_units') WHERE name = 'ident'", [], |r| r.get(0))?;
+    Ok(n > 0)
+}
+
+/// 中间版本的第 2 版库：在一个事务里删掉三个检索对象、按现在的结构重建、重新建单元和索引。
+/// 检索对象全由内容表派生，内容表不动；失败时回滚，库保持原样。
+fn repair_interim_v2(conn: &mut Connection) -> Result<(), StoreError> {
+    let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
+    let tx = conn.transaction().map_err(failed)?;
+    tx.execute_batch("DROP VIEW search_unit_bodies; DROP TABLE search_fts; DROP TABLE search_units;").map_err(failed)?;
+    tx.execute_batch(SCHEMA_V2).map_err(failed)?;
+    super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
+    tx.commit().map_err(failed)
 }
 
 /// 第 1 版原地迁移到第 2 版（N5b D4）：建检索对象、为已有的有效份建单元和索引、写版本号，
@@ -217,7 +239,7 @@ fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction().map_err(failed)?;
     tx.execute_batch(SCHEMA_V2).map_err(failed)?;
     super::search_index::refresh(&tx).map_err(|e| StoreError::MigrationFailed(e.to_string()))?;
-    tx.pragma_update(None, "user_version", 2).map_err(failed)?;
+    tx.pragma_update(None, "user_version", V2).map_err(failed)?;
     tx.commit().map_err(failed)
 }
 
@@ -330,6 +352,37 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "{}", v);
         }
+    }
+
+    // 审查 W2：开发中间版本写出的第 2 版库（检索单元表没有 ident、body_hash），打开时重建检索对象
+    #[test]
+    fn intermediate_v2_database_is_repaired() {
+        let dir = TempDir::new("schema_v2_interim");
+        let db = v1_db_with_content(&dir);
+        let old_v2 = SCHEMA_V2.replace("    ident TEXT,\n    body_hash INTEGER,\n", "");
+        assert_ne!(old_v2, SCHEMA_V2, "中间版本的表结构应少两列");
+        let before = {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(&old_v2).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            content_snapshot(&conn)
+        };
+        let conn = open(&db).unwrap();
+        let fresh = {
+            let d = TempDir::new("schema_v2_interim_ref");
+            master(&open(&d.db()).unwrap())
+        };
+        assert_eq!(master(&conn), fresh, "修复后的结构与新建的第 2 版相同");
+        assert_eq!(content_snapshot(&conn), before, "内容表不变");
+        crate::store::search_index::assert_index_consistent(&conn);
+        let units: i64 = conn.query_row("SELECT COUNT(*) FROM search_units", [], |r| r.get(0)).unwrap();
+        assert!(units > 0);
+        // 已修复的库再次打开不再重建：重建会删表，计数随之清零
+        conn.execute("UPDATE sqlite_sequence SET seq = 100000 WHERE name = 'search_units'", []).unwrap();
+        drop(conn);
+        let conn = open(&db).unwrap();
+        let seq: i64 = conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'search_units'", [], |r| r.get(0)).unwrap();
+        assert_eq!(seq, 100000, "第二次打开不应重建检索对象");
     }
 
     fn master(conn: &Connection) -> Vec<(String, String, String)> {

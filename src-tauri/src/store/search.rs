@@ -120,12 +120,13 @@ impl Query {
 
 /// 按 Unicode 空白切词、去重，按字符数分成长词和短词（D6）。
 pub(crate) fn parse_query(text: &str) -> Result<Query, StoreError> {
-    let trimmed = text.trim();
+    let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c.is_control());
     if trimmed.is_empty() {
         return Err(StoreError::InvalidQuery("查询为空".into()));
     }
     let mut terms: Vec<&str> = Vec::new();
-    for t in trimmed.split_whitespace() {
+    // 控制字符（如 NUL）也当作分隔：FTS5 的查询解析遇到 NUL 会停下，留下没闭合的引号
+    for t in trimmed.split(|c: char| c.is_whitespace() || c.is_control()).filter(|t| !t.is_empty()) {
         if !terms.contains(&t) {
             terms.push(t);
         }
@@ -226,9 +227,9 @@ const UNIT_TIME: &str = "(CASE u.kind WHEN 'turn' THEN t.started_at_ms ELSE coal
 
 const UNIT_LINE: &str = "(CASE u.kind WHEN 'turn' THEN t.source_line ELSE a.source_line END)";
 
-/// 平局时的自然键：来源路径、行号、类型（轮次在前）、动作位置，最后才是库内 id。
+/// 平局时的自然键：来源路径、行号、轮次位置、类型（轮次在前）、动作位置，最后才是库内 id。
 /// 自然键在重建前后不变，所以重建前后同样的查询顺序相同。
-const NATURAL_KEY: &str = "s.source_path, line, (CASE u.kind WHEN 'turn' THEN 0 ELSE 1 END), a.idx, u.id";
+const NATURAL_KEY: &str = "s.source_path, line, t.idx, (CASE u.kind WHEN 'turn' THEN 0 ELSE 1 END), a.idx, u.id";
 
 /// 按过滤条件取一页：先取 id 和位置信息，再只为这一页的单元读检索文本、生成片段，
 /// 避免对全部命中现算检索文本。
@@ -475,6 +476,35 @@ mod tests {
         let page = list(conn, filter, order, Page::first(MAX_PAGE)).unwrap();
         assert_eq!(page.next_offset, None);
         labels(&page)
+    }
+
+    // 审查 W1：控制字符（如 NUL）不能让全文查询报错，当作分隔
+    #[test]
+    fn control_characters_separate_terms() {
+        let q = parse_query("abc\u{0}def\u{1}xy").unwrap();
+        assert_eq!(q.long, ["abc", "def"]);
+        assert_eq!(q.short, ["xy"]);
+        let (_d, conn) = sample("control_chars");
+        for text in ["parse_session\u{0}", "\u{0}报错\u{0}", "cargo\u{7}test", "error\u{0}E0599"] {
+            search(&conn, text, &SearchFilter::default(), SearchOrder::Relevance, Page::first(10)).unwrap();
+        }
+        assert!(matches!(parse_query("\u{0}\u{1}"), Err(StoreError::InvalidQuery(_))), "只有控制字符时是空查询");
+    }
+
+    // 审查 S3：同一文件里两轮都没有行号、时间相同时，按轮次位置定序，不靠库内 id
+    #[test]
+    fn turns_without_lines_are_ordered_by_position() {
+        let dir = TempDir::new("no_line_order");
+        let mut conn = schema::open(&dir.db()).unwrap();
+        let s = add_session(&conn, "a.jsonl", "claude_code", "/p/alpha");
+        // 后一轮先插入，库内 id 的顺序与位置相反
+        add_turn(&conn, s, 1, 0, Some(1000), "后一轮", true);
+        add_turn(&conn, s, 0, 0, Some(1000), "前一轮", true);
+        conn.execute("UPDATE turns SET source_line = NULL", []).unwrap();
+        sync(&mut conn);
+        let turns = SearchFilter { kinds: UnitKinds::Turns, ..Default::default() };
+        assert_eq!(all(&conn, &turns, SearchOrder::Oldest), ["a.jsonl:turn:0", "a.jsonl:turn:1"]);
+        assert_eq!(all(&conn, &turns, SearchOrder::Newest), ["a.jsonl:turn:0", "a.jsonl:turn:1"]);
     }
 
     // trace-search「某个文件的修改历史」
