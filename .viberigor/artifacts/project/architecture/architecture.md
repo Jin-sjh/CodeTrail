@@ -146,9 +146,20 @@ CodeBuddy CN/automations.db ─┼──> 返回 serde 结构体                
 
 阶段 3 的测试基线会评估哪些关键模块需要补特征测试。
 
+## MCP 程序（N7，v2）
+
+本节记录 N7 之后的结构；上文的单文件后端描述是 v1 的现状，v2 的 `store`、`trace`、`security` 已经拆成模块（见 `src-tauri/src/`）。
+
+- **拆库**：`src-tauri` 同时是库（`code_trail_lib`，声明 `security`、`trace`、`store`、`mcp` 四个模块）和两个二进制：`code-trail`（桌面应用，`src/main.rs`）和 `codetrail-mcp`（`src/bin/codetrail-mcp.rs`，只调 `mcp::run`）。`Cargo.toml` 里 `default-run = "code-trail"`，所以 `cargo run`、`npm run tauri dev` 仍然启动桌面应用。
+- **`mcp` 模块**：`protocol`（stdio 上按行的 JSON-RPC、旧代握手和新代无握手两种形态、`ping`、`tools/*`）、`format`（响应长度预算、时间、游标、截断）、`tools`（五个只读工具）、`mod.rs` 的 `run`（命令行）。
+- **只读与授权边界**：MCP 的源码只能经 `store::access` 读库（`access::open_readonly` 只读打开、每次工具调用一个新连接、响应写出前已关闭）；`mcp/guard.rs` 的测试扫描 `src/mcp/`（不含 `guard.rs` 和名为 `tests` 的目录）和 `src/bin/`，不允许引用 `store::grants`、`store::search`、写库或不带授权条件的查询。授权在库里：`project_access` 表，有一行就是已授权。
+- **进程与库的关系**：`codetrail-mcp` 是独立进程，和桌面应用同时运行时靠 SQLite 的 WAL 互不阻塞；桌面应用“删除并重建库”换库时每次调用重新打开，所以撤销授权和换库对下一次调用立即生效。
+- **使用与限制**：见 `docs/mcp-setup.md`。
+
 ## 兼容约束与已确认的决策
 
 - **只读访问外部数据库**：所有 SQLite 访问都用 `SQLITE_OPEN_READ_ONLY`，这是现有代码的行为，不得改成写入。
+- **MCP 程序只能读已授权项目**：`codetrail-mcp` 经 `store::access` 读本地库，不引用授权管理和不带授权的查询（由 `mcp/guard.rs` 的测试把关）；不得为它放宽文件读取的允许范围。
 - **工具显示名不得随意改动**：它是跨前后端的隐式主键（见接口契约）。
 - **命令名与参数名**：前端直接调用，改名或改参数必须同时改 `Dashboard.tsx` / `Tools.tsx` 和 `main.rs`。
 - **文件命令的路径范围**：`read_file_content`、`save_file_content`、`list_dir_contents`、`open_path` 没有路径限制，已在 `project.md` 记录。扩大能力前必须先在设计中写明范围。

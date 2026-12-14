@@ -227,7 +227,7 @@ fn roll_back(moved: &[(std::path::PathBuf, std::path::PathBuf)]) -> String {
 ///   不补做的话，换库前后被别处撤销的授权会留在新库里、一直有效。
 ///
 /// 打开库的入口（采集、重建、管理授权的命令）都先调用它：库文件不在时直接打开会建出空库，授权随之丢失。
-pub(crate) fn recover_swap(db_path: &Path) -> Result<(), StoreError> {
+pub fn recover_swap(db_path: &Path) -> Result<(), StoreError> {
     restore_interrupted_swap(db_path)?;
     let bak = with_suffix(db_path, ".bak");
     if db_path.exists() && bak.exists() {

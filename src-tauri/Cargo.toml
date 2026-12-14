@@ -5,9 +5,19 @@ description = "AI coding 工具trace可视化"
 authors = ["jinhsun"]
 edition = "2021"
 license = "MIT"
+default-run = "code-trail"
 
 [lib]
-crate-type = ["staticlib", "cdylib"]
+name = "code_trail_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "code-trail"
+path = "src/main.rs"
+
+[[bin]]
+name = "codetrail-mcp"
+path = "src/bin/codetrail-mcp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
