@@ -7,13 +7,13 @@
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
 - 活跃执行段：执行段 11（v2 N6：add-project-access-control）
 - 分支：main（PR #1 至 #7 全部已合并；远端 main 在 93a1af9）
-- 当前阶段与步骤：v2 N6 阶段 5：阶段 4 全部完成（tasks.md 10/10，CP1/CP2/CP3 已确认，最近提交 895ef55），正在做回归与独立安全审查
+- 当前阶段与步骤：v2 N6 阶段 6：已推送到 feat/project-access-control（97e62ac），等用户开 PR；PR 合并后做阶段 7（沉淀与归档）
 - 当前需求及其目录：`.viberigor/changes/add-project-access-control/`（需求来源 v2 的 N6；上一个任务 N5b 已归档到 `.viberigor/changes/archive/2026-12-14-add-keyword-search/`）
 - 本任务起点提交与最近一次提交：起点 0323e25；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：阶段 5 的规格一致性检查、六类验证、独立安全审查；处理完审查意见后向用户汇报
+- 下一动作：用户开 PR 后补 CI 结论；合并后进阶段 7；之后做 N7（MCP 服务）
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -282,4 +282,5 @@
 | S11-2 | 2 技术设计 | design.md、delta specs、独立工程评审；用户确认 | vr-spec-propose | 已完成 | 评审 3 个 C、7 个 W 全部处理：`grants`/`access` 拆分、N5b 查询函数收窄可见性、立即事务与迁移复查、换库锁与重建后对账、对 N7 的连接约束；已提交 e230944 | 用户 2026-12-14 确认设计与提案修订 |
 | S11-3 | 3 任务拆解 | tasks.md；用户确认 | vr-spec-propose | 已完成 | tasks.md 1.1–3.3 共 10 个任务，三个检查点 | 用户 2026-12-14 确认 |
 | S11-4 | 4 实现 | 按任务 TDD，每任务全量测试、改坏复核、单独提交；CP 停下确认 | vr-test-driven-development | 已完成 | 1.1–1.5（CP1，提交 15316a4…e381fb2）、2.1–2.2（CP2，3f11a4c、0f20d1c）、3.1–3.3（CP3，a2b8109、36d9fe1、895ef55）；全量 294 通过 / 3 忽略，clippy 7 / 23 同基线；记录见 verification.md | 用户确认 CP1、CP2、CP3 |
-| S11-5 | 5 回归与审查 | 规格一致性、六类验证、独立安全审查 | vr-spec-verify、vr-code-review-and-quality | 进行中 | 开始 | |
+| S11-5 | 5 回归与审查 | 规格一致性、六类验证、独立安全审查 | vr-spec-verify、vr-code-review-and-quality | 已完成 | 规格一致性无 CRITICAL；全量 298 通过；独立审查发现 F1、F2、F3、F7 已修并加测试，F4–F6 记为后续输入 | 用户确认阶段 5，F3 决定授权层不用相关度 |
+| S11-6 | 6 交付 | 规格同步、规则更新、推送、PR | vr-spec-sync | 进行中 | 规格同步、规则（298）、推送到 feat/project-access-control（97e62ac）已完成；等用户开 PR；范围外问题全部继续暂缓 | 推送经用户同意 |

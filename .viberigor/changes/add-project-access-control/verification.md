@@ -74,3 +74,11 @@
 | 7 | 两个命令已注册、中文错误、字段与前端类型对应 | `main.rs` 的 `generate_handler!` 里已注册（`cargo check` 通过）；`project_access_tests` 6 个测试（中文错误、字段）；`src/types.ts` 的 `TraceProject` 与 `ProjectInfo` 字段逐一对应，`npm run build` 通过 |
 | 8 | 独立安全审查，在仓库外复现越权 | 见“审查结论及处理情况”：没有读到未授权数据的路径；复现了 3 个授权丢失或复活的问题与 1 个排序旁路，均已修复并加测试 |
 | 9 | 全量测试、clippy、lint、测试、build，不新增依赖 | 见“六类验证”；阶段 5 修复后复跑：298 通过、clippy 7 / 23 同基线；`Cargo.toml`、`package.json` 与两份锁文件相对 `origin/main` 无改动 |
+
+## 交付（阶段 6，2026-12-14）
+
+- 规格同步：已完成。新建主规格 `project-access`，`trace-store` 合入两条修改的需求（提交 86249f3）。
+- 规则：测试数更新为 298，经用户审阅（提交 97e62ac）。
+- 推送：2026-12-14 经用户同意，把 97e62ac 推到新分支 `feat/project-access-control`，远端核对一致。
+- PR、CI、合并：尚未。PR 由用户开，描述见 `pr-description.md`；CI 在 PR 开出后才运行。
+- 范围外问题：本任务没有新增。I-002、I-003、I-005、I-006、I-007 经用户 2026-12-14 全部继续暂缓，留到下一个任务的阶段 6 再问。
