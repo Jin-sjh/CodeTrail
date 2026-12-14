@@ -144,7 +144,7 @@
     - 全量 `cargo test …` 通过。
   - Depends on: 3.2
 
-- [ ] 3.4 真实数据冒烟运行
+- [x] 3.4 真实数据冒烟运行
   - Files: `src-tauri/src/store/search.rs`（测试模块）、`.viberigor/changes/add-keyword-search/verification.md`
   - Steps:
     - 写 `smoke_search_real_sessions`：`#[ignore]`，只在 `CODETRAIL_SMOKE=1` 时读取本机会话目录，按 D7 的七步执行，只输出 `smoke-search:` 开头的数字行，结束删除临时目录。

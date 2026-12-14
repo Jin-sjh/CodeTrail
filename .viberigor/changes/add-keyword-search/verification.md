@@ -18,6 +18,23 @@
 | 3.1 | `cargo test … store::search::`；`cargo test …` 全量；`cargo clippy …`（含 `--all-targets`） | 全量 218 通过、2 忽略（新增 7 个）：`terms_are_split_by_character_count`（两个汉字是短词、三个汉字是长词）、`any_unicode_whitespace_splits_and_duplicates_are_dropped`（全角空格、制表符、换行，重复词去掉）、`blank_query_is_rejected`（查询为空）、`overlong_query_is_rejected`（9 个词、201 个字拒绝，8 个词、200 个字可以）、`fts_expression_quotes_every_long_term`、`syntax_characters_never_break_the_match`（`a"bc`、`(x) AND y`、`NOT abc`、`abc*`、`col:abc`、`^abc`、`NEAR(abc def)` 等生成的表达式在第 2 版空库上 MATCH 不报错）、`page_limit_is_clamped`；clippy 的警告都在 `main.rs`、`security.rs`，与基线相同（重复计数随构建顺序变成 23 (2 duplicates) / 7 (5 duplicates)，总数不变） | 5 个先对桩失败在断言；分页的那个与实现一起写、语法符号的那个在桩下空过（桩不生成表达式），实现后改坏复核：去掉内部引号的转义，两个测试失败（含语法符号那个）；去掉分页的夹取，分页测试失败；恢复后通过。新增 `StoreError::InvalidQuery`（文案原样给用户）。`search` 模块暂时 `allow(dead_code)`，3.3 改回只在非测试构建豁免 |
 | 3.2 | `cargo test … store::search::`；`cargo test …` 全量；`cargo clippy …`（含 `--all-targets`） | 全量 226 通过、2 忽略（新增 8 个）：`list_file_history`（某个文件的修改历史：只列动作按时间排序；轮次按“轮次里有触达它的动作”过滤）、`list_recent_activity_of_a_project`（某个项目的近期活动：半开区间两端各测一次，最新的在前；没有时间的动作取轮次时间）、`units_without_time`（有时间过滤时排除，排序时在最后，两种方向）、`list_filters_by_source_and_kind`（来源、单元类型；不是有效份的复制不出现）、`paging_covers_everything_once`（每页 2 条翻 4 页，合起来等于一次取全部，最后一页没有下一页）、`ties_are_broken_by_natural_key`（时间相同按来源路径，路径相同按行号，插入顺序与期望相反）、`stale_units_are_not_listed`（目标已删除的、目标在同步前变成非有效份的都不出现）、`list_hits_carry_their_location_and_a_head_snippet`（字段齐全；片段换行换空格；超过 120 个字截断加“…”）；clippy 警告位置与基线相同（`main.rs` 16、`security.rs` 8） | 8 个先对桩以断言失败。改坏复核：去掉有效份条件 → `stale_units…` 失败（为此给它补了“同步前降级”的一轮，原写法只删内容、连接本身就会排除）；平局只按 id → `ties…` 失败；去掉 `NULLS LAST` → 2 个失败；区间上界改成闭区间 → `list_recent…` 失败；恢复后都通过。与 tasks.md 的差异：测试数据用 SQL 直接写入会话、轮次、动作和文件触达后同步索引，没有经过 JSONL 解析，这样时间、行号、触达和有效份都能精确控制；采集路径已由 2.1 覆盖。实现上先取一页的 id 和位置，再只为这一页读检索文本 |
 | 3.3 | `cargo test … store::search::`；`cargo test …` 全量；`cargo clippy …`（含 `--all-targets`） | 全量 236 通过、2 忽略（新增 10 个）：`every_kind_of_content_is_found`（中文、英文短语、`HELLO` 不分大小写、函数名、单个反斜杠的 Windows 路径、报错码）、`two_character_terms_are_found`（两个汉字、`fn`、`FN`）、`all_terms_must_match`（长词加短词，只含其一的不在）、`syntax_characters_are_literal`（`a"b`、`(x) AND y`、`abc*`、`NOT error`、`error OR rust` 不报错，`NOT` 按字面）、`blank_search_is_an_error`、`relevance_needs_a_long_term`（全是短词时按从新到旧；有长词时结果确定）、`hits_carry_location_and_matching_snippet`、`copies_missing_sources_and_filters`（同一轮只出现一次、来源已不存在的会话仍能搜到、过滤与分页同样适用于检索）、`snippet_is_centred_on_the_first_hit`（命中词在开头、中间、结尾的截断标记；以最早出现的词定位）、`snippet_handles_unicode_case_and_misses`（`ПРИВЕТ` 搜 `привет` 有结果、片段含 `ПРИВЕТ`；都找不到时取开头）；clippy 警告位置与基线相同 | 9 个先对桩失败；“查询为空”复用 3.1 的校验，在桩下就通过。一处是测试的期望写错：命中词在开头时前面没有字，后面仍是 40 个字（设计是“前后各 40 个字”），改了两处期望。改坏复核：去掉短词条件 → 3 个失败；去掉 Unicode 小写的第二级查找 → Unicode 片段测试失败；没有相关度时的默认顺序改成从旧到新 → 4 个失败；短词去掉 `lower()` → `two_character…`（`FN`）失败；恢复后都通过。`search`、`list` 里各自的“相关度退回从新到旧”与 `run` 的排序分支重复、改坏也不影响结果，已删除，只留 `run` 一处。`search` 模块的豁免改回只在非测试构建生效 |
+| 3.4 | 不设环境变量运行冒烟测试；`CODETRAIL_SMOKE=1 cargo test --release … smoke_search_real_sessions -- --ignored --nocapture` | 不设环境变量时立即返回、不读目录；设了以后只输出 `smoke-search:` 开头的数字行，数字见下方“冒烟运行的数字”，完整性检查通过 | 第一次 release 运行测出变化过的文件重采每个单元约 16 ms（单元最多的文件 57 s，一次普通增量采集 41 s）。拆开计时（虚构数据）后确认代价在重新分词写索引和建单元，逐行删除每行只要约 0.04 ms，不是原先以为的瓶颈。回到设计加入 2.3（复用），之后重跑。冒烟测试加了两项直接测量：没有变化时的一次同步、在完整大小的索引上逐行删除（回滚，不改库）；第 5、6 步改为打印新建的单元数。`optimize` 没有收益，不加入（design.md Open Questions） |
+
+### 冒烟运行的数字（任务 3.4，2026-12-14，release 构建）
+
+本机约 600 个会话文件、3 万个检索单元。两次运行之间本机负载不同（复用前后首次采集分别是 126 s、97 s，迁移 84 s、34 s），只有重采相关的几项可以直接对比。
+
+| 项目 | 复用之前 | 复用之后 |
+|---|---|---|
+| 库大小：第 1 版 → 第 2 版 | 203 → 423 MiB | 206 → 432 MiB（+226 MiB，设计估 +186） |
+| 迁移 | 84 s，WAL 峰值 221 MiB | 34 s，WAL 峰值 227 MiB |
+| 长词查询第一页（`error`、`function`、`.rs`、`src/`、`cargo test`） | 49–309 ms | 22–126 ms |
+| 短词查询第一页（`报错`、`密钥`、`fn`、`错误`+`信息`） | 1.4–2.6 s | 0.58–0.66 s |
+| 没有变化时的一次同步 | 1.06 s | 0.29 s |
+| 一次增量采集 | 41 s（1 个文件变化） | 2.4 s（4 个文件变化） |
+| 重采单元最多的文件（约 3500 个单元） | 57 s | 3.5 s，新建 4 个单元 |
+| 全部文件重采（遮蔽规则版本变化） | 137 s，整体重建，库涨到 530 MiB | 20 s，新建 3 个单元，库 433 MiB |
+| `optimize` | 16 s，库没变小，查询没变快 | 5 s，同样没有收益 |
 
 ## 规格一致性
 

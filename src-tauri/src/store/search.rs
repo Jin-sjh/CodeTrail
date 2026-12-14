@@ -716,6 +716,210 @@ mod tests {
         assert!(page.hits[0].snippet.contains("ПРИВЕТ"), "{}", page.hits[0].snippet);
     }
 
+    /// 用本机真实会话量迁移、建索引的耗时，库的大小，以及固定通用查询词的效果（design.md D7）。
+    ///
+    /// 这是“测试不读用户真实数据”这条项目规则的例外，经用户在 N5b 阶段 1 同意，限制与 N2 的冒烟测试相同：
+    /// 默认跳过（`#[ignore]`，并且要设 `CODETRAIL_SMOKE=1`）；库建在临时目录、跑完即删；
+    /// 只打印 `smoke-search:` 开头的数字行，查询词是固定的通用词，不取自会话内容。
+    ///
+    /// 运行：`CODETRAIL_SMOKE=1 cargo test smoke_search_real_sessions -- --ignored --nocapture`
+    #[test]
+    #[ignore = "读取本机真实会话目录，需要 CODETRAIL_SMOKE=1"]
+    fn smoke_search_real_sessions() {
+        use std::time::Instant;
+        if std::env::var("CODETRAIL_SMOKE").as_deref() != Ok("1") {
+            return;
+        }
+        let Some(root) = crate::store::claude_projects_root() else {
+            println!("smoke-search: 找不到用户主目录");
+            return;
+        };
+        let dir = TempDir::new("smoke_search");
+        let db = dir.db();
+        let mib = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len() as f64 / 1048576.0).unwrap_or(0.0);
+        let wal = db.with_extension("db-wal");
+        let checkpoint = |c: &Connection| {
+            let _: i64 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap();
+        };
+        let one = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let now = crate::store::now_ms();
+
+        // 1. 采集进临时库（第 2 版、带索引），再降成第 1 版，等价于旧版本应用写出的库
+        let t = Instant::now();
+        let r = crate::store::ingest::ingest_root(&db, &root, now);
+        assert_eq!(r.error, None, "采集整次失败");
+        println!(
+            "smoke-search: initial_ingest files={} failed={} secs={:.1}",
+            r.files_total, r.files_failed, t.elapsed().as_secs_f64()
+        );
+        {
+            let c = Connection::open(&db).unwrap();
+            checkpoint(&c);
+            println!("smoke-search: v2_fresh db_mib={:.1} units={}", mib(&db), one(&c, "SELECT COUNT(*) FROM search_units"));
+            c.execute_batch(crate::store::schema::DOWNGRADE_V2_TO_V1).unwrap();
+            c.execute_batch("VACUUM").unwrap();
+            checkpoint(&c);
+        }
+        println!("smoke-search: v1 db_mib={:.1}", mib(&db));
+
+        // 2. 迁移到第 2 版
+        let t = Instant::now();
+        let conn = schema::open(&db).unwrap();
+        let migrate_secs = t.elapsed().as_secs_f64();
+        let wal_peak = mib(&wal);
+        checkpoint(&conn);
+        let units = one(&conn, "SELECT COUNT(*) FROM search_units");
+        println!(
+            "smoke-search: migrate secs={:.1} wal_peak_mib={:.1} db_mib={:.1} units={} canonical={}",
+            migrate_secs,
+            wal_peak,
+            mib(&db),
+            units,
+            one(&conn, "SELECT (SELECT COUNT(*) FROM turns WHERE is_canonical = 1) + (SELECT COUNT(*) FROM actions WHERE is_canonical = 1)")
+        );
+
+        // 3. 固定的通用查询词：第一页耗时、命中总数与计数耗时
+        let queries = ["error", "function", ".rs", "src/", "cargo test", "错误 信息", "报错", "密钥", "fn"];
+        let run_queries = |conn: &Connection, tag: &str| {
+            for text in queries {
+                let t = Instant::now();
+                let page = search(conn, text, &SearchFilter::default(), SearchOrder::Relevance, Page::first(20)).unwrap();
+                let page_ms = t.elapsed().as_secs_f64() * 1000.0;
+                let q = parse_query(text).unwrap();
+                let mut sql = String::from("SELECT COUNT(*) FROM search_units u WHERE 1 = 1");
+                let mut args: Vec<String> = Vec::new();
+                if let Some(expr) = q.fts_expr() {
+                    sql.push_str(" AND u.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)");
+                    args.push(expr);
+                }
+                for term in &q.short {
+                    sql.push_str(" AND instr(lower((SELECT body FROM search_unit_bodies b WHERE b.id = u.id)), lower(?)) > 0");
+                    args.push(term.clone());
+                }
+                let t = Instant::now();
+                let total: i64 = conn.query_row(&sql, rusqlite::params_from_iter(args), |r| r.get(0)).unwrap();
+                let count_ms = t.elapsed().as_secs_f64() * 1000.0;
+                println!(
+                    "smoke-search: query[{}] {:?} long={} short={} first_page={} page_ms={:.0} total={} count_ms={:.0}",
+                    tag,
+                    text,
+                    q.long.len(),
+                    q.short.len(),
+                    page.hits.len(),
+                    page_ms,
+                    total,
+                    count_ms
+                );
+            }
+        };
+        run_queries(&conn, "after_migrate");
+        drop(conn);
+
+        // 4. 再采集一次：没有变化的文件不改变索引
+        let t = Instant::now();
+        let r = crate::store::ingest::ingest_root(&db, &root, now + 1);
+        assert_eq!(r.error, None);
+        let conn = Connection::open(&db).unwrap();
+        println!(
+            "smoke-search: incremental secs={:.1} processed={} skipped={} units_delta={} docsize_eq_units={}",
+            t.elapsed().as_secs_f64(),
+            r.files_processed,
+            r.files_skipped,
+            one(&conn, "SELECT COUNT(*) FROM search_units") - units,
+            one(&conn, "SELECT (SELECT COUNT(*) FROM search_fts_docsize) = (SELECT COUNT(*) FROM search_units)")
+        );
+
+        // 4b. 直接测量：没有变化时一次同步的耗时；在完整大小的索引上逐行删除的代价（回滚，不改库）
+        drop(conn);
+        let mut conn = Connection::open(&db).unwrap();
+        let t = Instant::now();
+        let tx = conn.transaction().unwrap();
+        let noop = crate::store::search_index::refresh(&tx).unwrap();
+        tx.commit().unwrap();
+        println!("smoke-search: refresh_noop secs={:.2} removed={} created={}", t.elapsed().as_secs_f64(), noop.removed, noop.created);
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM search_units WHERE id % 150 = 0 LIMIT 200")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let tx = conn.transaction().unwrap();
+        let t = Instant::now();
+        for id in &ids {
+            tx.execute("DELETE FROM search_fts WHERE rowid = ?1", [id]).unwrap();
+        }
+        let del_secs = t.elapsed().as_secs_f64();
+        tx.rollback().unwrap();
+        println!(
+            "smoke-search: fts_delete_probe rows={} ms_per_row={:.2}",
+            ids.len(),
+            del_secs * 1000.0 / ids.len().max(1) as f64
+        );
+
+        // 5. 重采单元最多的那个文件（改掉库里记录的大小）：内容没变时单元都复用
+        let (file_id, file_units): (i64, i64) = conn
+            .query_row(
+                "SELECT s.file_id, COUNT(*) AS n FROM search_units u
+                   LEFT JOIN actions a ON a.id = u.action_id
+                   JOIN turns t ON t.id = coalesce(u.turn_id, a.turn_id)
+                   JOIN sessions s ON s.id = t.session_id
+                  GROUP BY s.file_id ORDER BY n DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        conn.execute("UPDATE source_files SET size = size - 1 WHERE id = ?1", [file_id]).unwrap();
+        let max_unit = one(&conn, "SELECT max(id) FROM search_units");
+        drop(conn);
+        let t = Instant::now();
+        let r = crate::store::ingest::ingest_root(&db, &root, now + 2);
+        assert_eq!(r.error, None);
+        let largest_secs = t.elapsed().as_secs_f64();
+        let conn = Connection::open(&db).unwrap();
+        println!(
+            "smoke-search: reingest_largest secs={:.1} processed={} file_units={} new_units={}",
+            largest_secs,
+            r.files_processed,
+            file_units,
+            one(&conn, &format!("SELECT COUNT(*) FROM search_units WHERE id > {}", max_unit))
+        );
+        drop(conn);
+
+        // 6. 规则升级后的全量重采：遮蔽结果没变时单元都复用，不必整体重建
+        let conn = Connection::open(&db).unwrap();
+        let before_all = one(&conn, "SELECT COUNT(*) FROM search_units");
+        conn.execute("UPDATE source_files SET mask_version = mask_version - 1", []).unwrap();
+        let max_unit = one(&conn, "SELECT max(id) FROM search_units");
+        drop(conn);
+        let t = Instant::now();
+        let r = crate::store::ingest::ingest_root(&db, &root, now + 3);
+        assert_eq!(r.error, None);
+        let conn = Connection::open(&db).unwrap();
+        checkpoint(&conn);
+        println!(
+            "smoke-search: reingest_all secs={:.1} processed={} units_before={} units_after={} new_units={} db_mib={:.1}",
+            t.elapsed().as_secs_f64(),
+            r.files_processed,
+            before_all,
+            one(&conn, "SELECT COUNT(*) FROM search_units"),
+            one(&conn, &format!("SELECT COUNT(*) FROM search_units WHERE id > {}", max_unit)),
+            mib(&db)
+        );
+
+        // 7. optimize 前后的体积与查询耗时（Open Questions），完整性检查
+        let t = Instant::now();
+        conn.execute("INSERT INTO search_fts (search_fts) VALUES ('optimize')", []).unwrap();
+        checkpoint(&conn);
+        println!("smoke-search: optimize secs={:.1} db_mib={:.1}", t.elapsed().as_secs_f64(), mib(&db));
+        run_queries(&conn, "after_optimize");
+        conn.execute("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')", []).unwrap();
+        crate::store::search_index::assert_index_consistent(&conn);
+        println!("smoke-search: integrity ok");
+        drop(conn);
+        drop(dir);
+    }
+
     // D5：同步之前的过期单元不出现
     #[test]
     fn stale_units_are_not_listed() {
