@@ -60,3 +60,17 @@
 | F6（S）项目身份来自来源文件自报的 cwd | 已知限制（授权的是路径字符串，不是目录所有权），N5 规范化路径之前无法解决；已在文档的授权查询层一节写明键的语义，补一句提醒见交付小结 |
 
 修复之后：全量 298 通过、3 忽略（F1、F2 新增 3 个，F3 新增 1 个），clippy 7 / 23 同基线。
+
+## 验收条件逐条对应（阶段 5，2026-12-14）
+
+| # | 验收条件 | 证据 |
+|---|---|---|
+| 1 | 新库版本 3、空授权表、与迁移出的库结构相同 | `schema::new_db_has_an_empty_project_access_table`、`v1_database_is_migrated_through_to_v3`（比较结构） |
+| 2 | 第 2 版迁移：数据不变、全部未授权；中途失败仍是第 2 版 | `v2_database_is_migrated_to_v3_without_touching_content`、`failed_v3_migration_leaves_the_v2_database_untouched`、`concurrent_opens_of_an_old_database_both_succeed` |
+| 3 | 列出项目、设置与撤销、重复设置、重开保持 | `grants::tests` 全部（见“规格一致性”）；命令侧 `project_access_tests::list_and_set_round_trip` |
+| 4 | 重建后授权保持、带不过去时失败且原库不变 | `ingest::tests::rebuild_keeps_grants_including_projects_without_sessions`、`rebuild_fails_and_keeps_the_old_database_when_grants_cannot_be_read` 与 `…_written`；阶段 5 又补了中断恢复的测试 |
+| 5 | 授权查询层：只返回已授权、未授权与不存在同一个错误、未归属不出现、撤销立即生效、分页过滤排序与 N5b 一致 | `access::tests` 全部。排序一项按用户 2026-12-14 的决定有一处变更：授权层不提供相关度排序，`Relevance` 按 `Newest`，规格已同步；其余排序、分页、过滤与不带授权的查询逐一比对过 |
+| 6 | 密钥不出现在库里和授权查询结果里 | `ingest::tests::scoped_queries_never_return_secrets` |
+| 7 | 两个命令已注册、中文错误、字段与前端类型对应 | `main.rs` 的 `generate_handler!` 里已注册（`cargo check` 通过）；`project_access_tests` 6 个测试（中文错误、字段）；`src/types.ts` 的 `TraceProject` 与 `ProjectInfo` 字段逐一对应，`npm run build` 通过 |
+| 8 | 独立安全审查，在仓库外复现越权 | 见“审查结论及处理情况”：没有读到未授权数据的路径；复现了 3 个授权丢失或复活的问题与 1 个排序旁路，均已修复并加测试 |
+| 9 | 全量测试、clippy、lint、测试、build，不新增依赖 | 见“六类验证”；阶段 5 修复后复跑：298 通过、clippy 7 / 23 同基线；`Cargo.toml`、`package.json` 与两份锁文件相对 `origin/main` 无改动 |
