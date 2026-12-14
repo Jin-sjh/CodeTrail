@@ -83,3 +83,31 @@
 | F5 | 信息（设计如此） | `source_path` 是本机的绝对路径（含系统用户名），游标里是它的十六进制 | 属实 | 设计如此（用于引用出处，只对已授权的会话），文档已写；不处理 |
 | F6 | 信息（未证实） | 只含 2 个字符以内的关键词的查询会对全部检索单元做 `instr(lower(...))`，最多 8 个词，单线程、没有超时；评审没建大库，规模下的耗时没有证实 | 未证实 | 不处理，记在这里；N7 的用法是本机单用户 |
 | — | — | 评审另外列了试过没有问题的方向：未授权项目对五个工具、没有项目路径的会话、项目参数变体、检索语法与注入、标识重复、混合项目路径、伪造游标（重算校验和）、复制与非有效份轮次、撤销立即生效、SQL 注入/ATTACH/PRAGMA/`load_extension`、坏的 `--db`、协议滥用（超深嵌套、超长 id、NUL、代理对）、整数溢出、`src/mcp` 之外的改动 | — | 评审的结论：没有越权读取，没有对主库的写入 |
+
+## QA
+
+这是命令行程序，按真实用法把主要路径走了一遍：`cargo build --release --bin codetrail-mcp` 得到的二进制，经管道发 `initialize`、`tools/list`、对不存在的库调用工具（3.6），以及 `mcp_pipe` 里经真实二进制的总场景（授权、查询、撤销、密钥、超长会话、缺库、WAL）。没有用真实的 Claude Code 或 Cursor 连接（本机不能自动化，需要用户确认）。
+
+## 验收条件对应的证据
+
+| 验收条件 | 证据 |
+|---|---|
+| 1 拆库后回归 | 库 369 通过（基线 298 加新增）、主程序 39，0 失败；`cargo build` 与 `npm run tauri build -- --no-bundle` 产出 `code-trail` 和 `codetrail-mcp`（1.2、3.6）；clippy 7/23 同基线；`npm run lint`、`npm test`（27）、`npm run build` 通过；`Cargo.lock` 没有变化，`Cargo.toml` 只加了 `default-run`、库名、`rlib` 和两个 `[[bin]]`，没有新增依赖 |
+| 2 协议层 | `mcp::protocol` 22 个测试加 `mcp_pipe` 里经真实二进制的旧代握手、新代无握手、通知后 `ping`、非法输入后继续服务、标准输出每行都是协议消息；-32022 在 `an_unsupported_modern_version_is_rejected_with_the_supported_list` |
+| 3 五个工具 | `mcp::tests::tools_tests` 32 个：列项目只含已授权、活动合并与筛选、文件历史默认与两个开关、读取会话分页读完、搜索只在已授权项目里；夹具在临时目录、虚构 |
+| 4 每条结果可引用 | `project_activity_merges_sources_newest_first_and_defaults_to_turns`、`file_history_defaults_to_successful_writes_newest_first_with_provenance` 逐项断言来源、会话标识、时间、来源文件路径，动作类带行号 |
+| 5 长度上限与分页 | 响应上限由 `call()` 对每个响应断言；`read_session_pages_a_long_session_within_the_budget_without_repeats_or_gaps`、轮次序号不连续、超长字段（F1 的修复测试）、`mcp_pipe` 的长会话 |
+| 6 未授权与撤销 | `unauthorized_and_unknown_projects_give_identical_errors_without_the_path`、`file_history_of_unauthorized_or_unknown_projects_gives_one_error`、`read_session_of_unauthorized_unknown_or_projectless_sessions_gives_one_error`、`revoking_access_takes_effect_on_the_next_call_without_a_restart`；`mcp_pipe` 总场景里经真实二进制撤销后立即未授权；已授权没有命中给空结果（`tools_tests` 的搜索用例） |
+| 7 只读 | 缺库不建文件、版本不对、`.bak`、0 字节文件（工具层和 `store::access` 两层）；`the_database_file_is_byte_for_byte_unchanged_after_many_calls`（进程内）和 `mcp_pipe` 里的同名测试（内容和修改时间都不变）；只读连接上写入失败（`store::access` 的分层只读测试）；MCP 源码不引用 `store::grants`：`mcp/guard.rs` 的测试（阶段 5 加固，评审核对） |
+| 8 无明文密钥 | `the_fake_secret_never_appears_in_any_tool_output`（采集带虚构密钥的夹具，五个工具读出都没有；先断言来源里有、读出含“已遮蔽”）；**已知缺口**：密钥紧跟全角标点时入库遮蔽不生效（I-008，已记问题清单，夹具里密钥后面用空格） |
+| 9 总场景第 4–6 步 | `scenario_activity_and_file_history_for_an_authorized_project_and_a_refusal_for_the_other`；第 3 步按提案无法在 N7 通过（N4、N5 未做） |
+| 10 接入说明与真实客户端 | `docs/mcp-setup.md` 已写，Claude Code 部分对照官方文档（2026-12-14）；**Cursor 配置没有核对**（官方页重定向，未跟随）；真实客户端连接由用户验证，**未做** |
+| 11 独立审查 | 上面“审查”一节：全新上下文的子代理，只读仓库，虚构数据，复现越权读取、写库、泄露路径；结论：没有越权读取、没有对主库的写入；F1、F2 已修 |
+
+## 未覆盖的范围
+
+- 真实 Claude Code、Cursor 里连上并查到数据；新代协议的 `ping`、`server/discover` 与真实客户端的行为（页面上没有 `ping` 的定义）；Cursor 配置格式；macOS 安装包是否带第二个二进制。
+- 总场景第 3 步（Cursor 与 Claude Code 对同一文件的修改出现在一条轨迹里）：依赖 N4、N5。
+- Cursor 来源的端到端：N4 未做，管道测试只有 Claude Code 来源（进程内测试用直接写库的夹具覆盖了 `cursor` 来源的合并和筛选）。
+- “连接不关闭”的检查只在 Windows 有效；评审的 F6（单个请求的 CPU 耗尽）未证实、未处理；I-008（入库遮蔽）未改。
+- 来源文件路径超过 500 字符且会话标识重复时，翻页无法带 `source_path`（极端情况，已知限制）。

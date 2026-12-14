@@ -404,6 +404,7 @@ fn a_missing_database_gives_a_clear_error_and_creates_nothing() {
 fn the_database_file_is_byte_for_byte_unchanged_after_many_calls() {
     let env = build("bytes");
     let before = fs::read(&env.db).unwrap();
+    let modified_before = fs::metadata(&env.db).unwrap().modified().unwrap();
     let mut s = Server::start(&env.db);
     s.handshake();
     for _ in 0..3 {
@@ -415,6 +416,7 @@ fn the_database_file_is_byte_for_byte_unchanged_after_many_calls() {
     }
     s.finish();
     assert_eq!(fs::read(&env.db).unwrap(), before);
+    assert_eq!(fs::metadata(&env.db).unwrap().modified().unwrap(), modified_before, "修改时间也不变");
 }
 
 #[test]
