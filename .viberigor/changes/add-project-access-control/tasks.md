@@ -92,7 +92,7 @@
   - Verify: 运行输出两组耗时并记进 `verification.md`；授权层不比不带授权的慢一个数量级以上，否则回设计；默认 `cargo test` 仍跳过它。
   - Depends on: 2.1
 
-- [ ] 3.3 文档
+- [x] 3.3 文档
   - Files: `.viberigor/artifacts/project/architecture/trace-schema.md`、`domain-model.md`、`architecture.md`（实际路径以仓库为准）
   - Steps: 按 design D8 更新：授权表与第 3 版、降级顺序与 SQL、授权查询层约定、“`access` 是 N7 唯一入口”、N7 的连接约束、相关度旁路、复制轮次与子 agent 会话归属、残留 `project_access` 表的恢复办法；项目规则里的命令数、测试数留到阶段 6 经用户审阅后更新。
   - Verify: 文档里的降级 SQL 与代码常量逐行一致（脚本比对）；文档里的名称与代码一致。

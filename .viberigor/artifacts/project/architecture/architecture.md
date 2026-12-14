@@ -40,9 +40,9 @@ v2 起，新功能放在 `main.rs` 之外的子模块里，不依赖 Tauri，测
 | 模块 | 职责 | 对外提供 |
 |---|---|---|
 | `trace/`（`model.rs`、`time.rs`、`claude_code.rs`） | 统一 Trace 模型；Claude Code 会话文件的发现与解析（N1、N3） | `TraceSession` 等类型、`discover_session_files_with_errors`、`parse_session_file` |
-| `store/`（`mod.rs`、`schema.rs`、`ingest.rs`、`mask.rs`、`search_index.rs`、`search.rs`） | 本地 Trace 库：建库、版本与迁移、按文件增量采集、跨文件有效份、入库遮蔽、删除并重建、采集状态（N2）；检索单元与全文索引的同步（`search_index`）、结构化查询与关键词检索（`search`，N5b，暂无命令，留给 N7、N8）。表结构与查询约定见 [trace-schema.md](trace-schema.md) | `ingest_root`、`rebuild`、`run_ingest`、`IngestState`、`search::search`、`search::list` |
+| `store/`（`mod.rs`、`schema.rs`、`ingest.rs`、`mask.rs`、`search_index.rs`、`search.rs`、`grants.rs`、`access.rs`） | 本地 Trace 库：建库、版本与迁移、按文件增量采集、跨文件有效份、入库遮蔽、删除并重建、采集状态（N2）；检索单元与全文索引的同步（`search_index`）、结构化查询与关键词检索（`search`，N5b，对 `store` 以外不可见）；项目授权的读写与全部项目列表（`grants`，N6，管理用）、只读的授权查询层（`access`，N6，N7 读库的唯一入口）。表结构与查询约定见 [trace-schema.md](trace-schema.md) | `ingest_root`、`rebuild`、`run_ingest`、`IngestState`、`grants::set_project_access`、`grants::list_projects`、`access::search`、`access::list` |
 
-`main.rs` 里与库有关的只有 `trace_db_path`（经 Tauri 取 `app_local_data_dir`）、三个命令和启动时的后台采集。
+`main.rs` 里与库有关的只有 `trace_db_path`（经 Tauri 取 `app_local_data_dir`）、五个命令和启动时的后台采集。
 
 ### 前端（`src/`）
 
@@ -107,6 +107,8 @@ CodeBuddy CN/automations.db ─┼──> 返回 serde 结构体                
 | `get_ingest_status` | 无 | `IngestStatus` | Settings |
 | `ingest_now` | 无 | `IngestReport`；已有采集在进行或整次失败时返回错误 | Settings |
 | `rebuild_trace_store` | 无 | `IngestReport`；失败时返回错误，原库不变 | Settings |
+| `list_trace_projects` | 无 | `TraceProject[]`（项目路径、会话数、最近活动、是否允许 MCP 查询） | 无（N8 使用） |
+| `set_project_mcp_access` | `project_path`、`allowed` | 无；不认识的项目、空路径返回中文错误；采集进行时可设置，只与重建换库的一小段互斥 | 无（N8 使用） |
 
 参数对象用 camelCase，Tauri 自动对应 Rust 的 snake_case 参数名（如 `conversationId` → `conversation_id`）。这是现有调用的写法，`frontend.md` 也有要求。
 
