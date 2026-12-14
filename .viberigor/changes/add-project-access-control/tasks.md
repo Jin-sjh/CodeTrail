@@ -47,7 +47,7 @@
   - Verify: `cargo test … store::grants` 覆盖 spec `project-access` 的：项目默认不授权、开启、重复开启、撤销（含对未授权的撤销）、不认识的项目、空路径（后两者不留记录）、路径写法不同（`/p/Alpha` 与 `/p/alpha`）、关闭再打开库后保持、列表内容与排序、没有项目路径的会话不出现、会话已清理的已授权项目仍在；全量通过。
   - Depends on: 1.3
 
-- [ ] 1.5 只读的授权入口：`is_project_allowed`、`list_authorized_projects`
+- [x] 1.5 只读的授权入口：`is_project_allowed`、`list_authorized_projects`
   - Files: `src-tauri/src/store/access.rs`（新增）、`src-tauri/src/store/mod.rs`（`pub mod access;`、`NotAuthorized` 错误）
   - Steps: 先写测试；实现两个函数；`list_authorized_projects` 只列已授权项目（含无会话的），字段 `project_path`、`session_count`、`last_active_ms`。
   - Verify: `cargo test … store::access` 覆盖 spec 的“列出已授权的项目”两个场景（三个项目只授权一个；没有授权返回空），且结果里不出现未授权项目的路径；全量通过。

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+pub mod access;
 pub mod grants;
 pub mod ingest;
 pub mod mask;
@@ -191,6 +192,8 @@ pub enum StoreError {
     MigrationFailed(String),
     /// 查询不合法（为空、太长）；文案直接给用户看。
     InvalidQuery(String),
+    /// 项目没有授权给 MCP 查询（含库里根本没有这个项目：两种情况给同一个错误，不让调用方借此探测项目是否存在）。
+    NotAuthorized,
     /// 项目路径为空，不能授权。
     InvalidProject,
     /// 库里没有这个项目（没有会话，也没有授权记录），不能授权。
@@ -209,6 +212,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::MigrationFailed(e) => write!(f, "库升级失败，原来的库没有改动: {}", e),
             StoreError::InvalidQuery(e) => write!(f, "{}", e),
+            StoreError::NotAuthorized => write!(f, "这个项目没有授权给 MCP 查询"),
             StoreError::InvalidProject => write!(f, "项目路径不能为空"),
             StoreError::UnknownProject => write!(f, "库里没有这个项目，无法设置授权"),
             StoreError::Sqlite(e) => write!(f, "库操作失败: {}", e),
