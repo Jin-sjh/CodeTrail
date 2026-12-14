@@ -5,15 +5,15 @@
 ## 当前摘要
 
 - 项目类型（新项目／历史项目）与目标 Agent：历史项目；Claude Code
-- 活跃执行段：执行段 11（v2 N6：add-project-access-control）
+- 活跃执行段：执行段 12（v2 N7：add-mcp-server）
 - 分支：main（PR #1 至 #8 全部已合并；远端 main 在 83167be）
-- 当前阶段与步骤：v2 N6 已交付并归档（PR #8 已合并）；等用户审核 knowledge.md 里提给规则的预防项；下一个任务 N7（MCP 服务）
-- 当前需求及其目录：`.viberigor/changes/add-project-access-control/`（需求来源 v2 的 N6；上一个任务 N5b 已归档到 `.viberigor/changes/archive/2026-12-14-add-keyword-search/`）
+- 当前阶段与步骤：v2 N7 阶段 1 完成：proposal.md 已确认并提交（L3，11 条验收条件）；下一步阶段 2 技术设计与独立设计评审
+- 当前需求及其目录：`.viberigor/changes/add-mcp-server/`（需求来源 v2 的 N7；上一个任务 N6 已归档到 `.viberigor/changes/archive/2026-12-14-add-project-access-control/`）
 - 本任务起点提交与最近一次提交：起点 0323e25；最近一次见 `git log`
 - 阻塞与所需输入：无；范围外问题 I-002、I-003、I-005、I-006、I-007 暂缓（2026-12-12 用户决定）
 - 决定（2026-12-06，已过时：2026-12-08 起本机可编译测试 Rust）：继续使用 Rust。本机只做代码开发，不做 Rust 编译和测试；Rust 的 `cargo check` 与 `cargo test` 由用户在另一台可编译的设备上运行，结果回传后记入 `baseline.md`。本机不再安装 VS Build Tools。
 - 待办（2026-12-05 记录，(a)(c) 已在 R7 完成）：(a) 前端测试框架是否引入（会新增依赖）；(b) `architecture.md`、`domain-model.md` 的“待确认”问题；(c) `npm audit` 报告的 8 个漏洞是否单独处理；(d) SQLite 相关函数是否改为可注入路径以便测试（业务代码改动）；(e) `memery`/`memory` 拼写不一致（范围外问题，未记入 issues.md）
-- 下一动作：用户审核规则提议；之后开始 N7（需求核对：依赖 N5 的路径规范化与 N6 的授权，N6 已完成）
+- 下一动作：阶段 2：查 crate 拆分与 tauri build 的影响、MCP 协议与 Claude Code/Cursor 配置，写 design.md 和增量规格，做独立设计评审
 - 2026-12-11 更新：与用户重新沟通产品定位（个人 AI 数据基础设施，核心是跨 agent 串联；第一个下游应用为只读 MCP 的 L1 上下文迁移），写成 `.viberigor/artifacts/project/requirements/product-requirements-v2.md`。v2 是 MVP，取代 v1 的定位，v1 未完成项的去向见 v2 第 6 节。用户已确认 v2 及第 11 节全部 14 项决定（SQLite、结构化 + FTS5 关键词检索、LLM Wiki 与语义检索进入后续迭代、MCP 为 stdio 独立程序、首批 Claude Code + Cursor 等）。下一动作：从 N1+N3 开始走任务流程阶段 1。
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
@@ -272,7 +272,7 @@
 
 - 类型：任务（v2 N6 入库脱敏与查询授权：add-project-access-control），等级 L3
 - 开始时间：2026-12-14；起点提交 0323e25
-- 结束时间：待定
+- 结束时间：2026-12-14（PR #8 已合并，归档并推送）
 
 ### 步骤表
 
@@ -285,3 +285,15 @@
 | S11-5 | 5 回归与审查 | 规格一致性、六类验证、独立安全审查 | vr-spec-verify、vr-code-review-and-quality | 已完成 | 规格一致性无 CRITICAL；全量 298 通过；独立审查发现 F1、F2、F3、F7 已修并加测试，F4–F6 记为后续输入 | 用户确认阶段 5，F3 决定授权层不用相关度 |
 | S11-6 | 6 交付 | 规格同步、规则更新、推送、PR | vr-spec-sync | 已完成 | 规格同步、规则（298）、推送；用户开 PR #8 并合并（main 83167be，CI 三平台通过）；范围外问题全部继续暂缓 | 推送经用户同意 |
 | S11-7 | 7 沉淀与归档 | knowledge.md、归档 | vr-spec-archive | 已完成 | knowledge.md 写好；归档到 `.viberigor/changes/archive/2026-12-14-add-project-access-control/`；预防项里适用于整个项目的几条待用户审核后写进规则 | |
+
+## 执行段 12
+
+- 类型：任务（v2 N7 MCP Server：add-mcp-server），等级 L3
+- 开始时间：2026-12-14；起点提交 aed46c5
+- 结束时间：待定
+
+### 步骤表
+
+| 步骤 ID | 阶段 | 动作与完成条件 | 所用 Skill | 状态 | 产物与验证证据 | 下一动作 |
+|---|---|---|---|---|---|---|
+| S12-1 | 1 需求与分级 | 保存原文、列缺口、定级、proposal.md；用户确认 | vr-spec-propose | 已完成 | 用户 2026-12-14 选定：同一个包拆 lib 加第二个二进制、手写最小 stdio JSON-RPC、文件历史先按原始路径精确匹配；proposal.md 已提交 | 用户确认 |
