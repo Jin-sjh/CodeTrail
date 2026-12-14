@@ -41,7 +41,7 @@
 依据：`package.json`、`tsconfig.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和现有源码。
 
 - 技术栈是 Tauri 2（Rust 后端）加 React 18、TypeScript（`strict`）、Vite 6、Tailwind CSS 3。前端与后端只通过 Tauri 命令（`invoke`）通信，契约的细节见两份目录规则。
-- 后端有 298 个 Rust 单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`、`mod project_access_tests`，`src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试，`src-tauri/src/trace/` 的 Trace 模型与 Claude Code 解析测试，以及 `src-tauri/src/store/` 的本地 Trace 库测试；其中 3 个只在 Windows 上编译），另有 3 个默认跳过的冒烟测试；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写、设置页，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
+- 后端有 422 个 Rust 测试：库和主程序里的 408 个单元测试（`src-tauri/src/main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`、`mod project_access_tests`，`src-tauri/src/security.rs` 的路径范围与密钥遮蔽测试，`src-tauri/src/trace/` 的 Trace 模型与 Claude Code 解析测试，`src-tauri/src/store/` 的本地 Trace 库测试，以及 `src-tauri/src/mcp/` 的协议、工具、源码白名单测试；其中 3 个只在 Windows 上编译），和 14 个集成测试（`src-tauri/tests/mcp_pipe.rs` 经真实的 `codetrail-mcp` 二进制走管道，`mcp_panic.rs` 验证 panic 钩子），另有 3 个默认跳过的冒烟测试；前端有 Vitest 测试（仪表盘、应用壳、工具页的文件读写、设置页，`src/**/*.test.tsx`）和 ESLint；GitHub Actions 工作流 `.github/workflows/ci.yml` 在三个平台上跑同样的检查（2026-12-08 在 PR #1 上三平台全部通过）。声称“通过”只能依据下面“验证”一节里实际运行过的命令。
 - 仓库里有历史遗留的受版本控制文件：`src-tauri/src/main.rs.bak`、`tsconfig.tsbuildinfo`、根目录的 QA 报告和 `figma-flow-visualization.html`。它们不在任何任务范围内时不动、不删，发现问题告诉用户。
 - 提交信息沿用现有历史的写法：`<类型>: <中文描述>`，如 `feat: 增强文件处理与数据可视化`。
 - 面向用户的界面文案和项目文档用中文。
@@ -103,7 +103,7 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 |---|---|---|
 | `src/**`（TypeScript、TSX、CSS） | `npm run lint`、`npm test`、`npm run build`（类型检查加构建） | 已写入 CI（三平台通过）；本机手工运行通过（2026-12-08） |
 | `src-tauri/**`（Rust） | `cargo check --manifest-path src-tauri/Cargo.toml` | 只能手工运行；2026-12-08 在本机通过（exit 0） |
-| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（298 个测试，另有 3 个默认跳过） | 已写入 CI；2026-12-14 在本机通过（298 passed，3 ignored；其中 3 个文件符号链接用例在无权限的 Windows 上走跳过分支，计入 passed；3 个只在 Windows 上编译，其他平台少 3 个） |
+| `src-tauri/**`（Rust 行为） | `cargo test --manifest-path src-tauri/Cargo.toml`（422 个测试，另有 3 个默认跳过） | 已写入 CI；2026-12-14 在本机通过（422 passed，3 ignored；其中 3 个文件符号链接用例在无权限的 Windows 上走跳过分支，计入 passed；3 个只在 Windows 上编译，其他平台少 3 个） |
 | 前端与后端的 `invoke` 契约 | 以上两条，并在 `npm run tauri dev` 里实际触发对应页面功能 | 只能手工运行 |
 | 前端行为 | `npm test`（Vitest，27 个测试） | 已写入 CI；目前覆盖仪表盘、应用壳、设置页（采集结果、立即采集、重建确认、采集中轮询）和 `Tools.tsx` 的文件保存（二次确认、Ctrl+S 与保存按钮）与密钥遮蔽（提示、显示密钥、遮蔽下禁止编辑）；`Tools.tsx` 的其余流程尚无测试，改它时随改动补测试 |
 
@@ -129,6 +129,7 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 - `read_file_content` 默认遮蔽疑似密钥（`security::mask_secrets`，标记 `•••[已遮蔽]•••`），只有用户点“显示密钥”才传 `reveal: true`。遮蔽是尽力而为，不是安全边界，界面不宣称“已脱敏”。活动日志与 Cursor 对话详情尚未遮蔽。
 - 登记或扩大允许范围的入口本身是攻击面。凡是把目录加进 `security::AccessScope` 的代码（项目扫描，以及以后自定义 agent 的根目录），都要走 `register` / `register_within`：拒绝 HOME、HOME 的上级和文件系统根目录，且只登记解析后仍在预期上级目录之内的路径。每个入口都要有“链接指向范围外”和“HOME 或根目录”两类测试。R3 中扫描目录里一个指向 HOME 的链接曾让整个 HOME 进入范围，自测和规格一致性检查都没发现。
 - 项目授权（N6）：MCP 这类外部查询只能经 `store::access` 读本地库，不得调用 `store::grants` 或 `store::search`。授权“存在即授权”，没有记录就是关闭；每次查询现读授权；授权表读不出来时报错，不退化成不带授权的查询；授权查询的 SQL 里另有一道独立的授权条件，上层检查漏了也不返回未授权内容。排序不用会读到全库统计量的相关度（bm25），否则未授权内容会改变已授权结果的顺序。新增读库的查询先放进 `access`，并配“未授权内容一条也不出现”的测试。
+- MCP 程序（`codetrail-mcp`，N7）：只读的 stdio 服务，源码在 `src-tauri/src/mcp/` 和 `src-tauri/src/bin/`，只经 `store::access` 读库，每次工具调用重新只读打开（`access::open_readonly`）、响应写出前关闭连接。`mcp/guard.rs` 的测试扫描这两处源码，不允许出现 `store::grants`、`store::search`、直接执行 SQL、打开库、`#[path`、宏定义、`std::fs`、起进程等写法；匹配前先把源码规整成一行，所以换行和多余空格躲不过，但它仍是文本匹配，新增依赖或模块时要想想有没有绕过的写法。每个响应不超过 8 000 个字符：凡是来自库的字段都要截断，新增字段必须配一个“超长值”的测试（N7 评审发现过工具名、会话标识、项目路径、来源文件路径四处漏掉）。不得为 MCP 扩大文件访问的允许范围。接入说明在 `docs/mcp-setup.md`。
 - `.env*` 已被 `.gitignore` 忽略，不要提交密钥或令牌。
 
 推送、开 PR、合并、部署、改线上数据：每次都要发起人在当前会话里明确同意。
@@ -142,3 +143,5 @@ Claude Code 按路径自动加载 L2 规则；其他 Agent 或加载失败时，
 解析本机 AI 工具数据的改动（如 `src-tauri/src/trace/` 下的解析器），阶段 5 同样做独立审查，做法同上。N1+N3 丢弃用户输入的问题，自测、冒烟运行和规格一致性检查都没发现，是独立审查发现的。
 
 N6 的项目授权也是这样：任务里的测试和改坏复核都过了，独立审查在仓库外复现出三类问题（重建被中断后授权复活、命令在换库空档里建出空库、相关度排序泄露未授权内容）。给审查方的要求里写明“尝试复现越权读取，只用虚构数据”。
+
+N7 的 MCP 程序也是这样：任务里的测试、改坏复核和规格一致性检查都过了，独立审查（只读，虚构数据，经真实二进制对话）发现两处：响应长度上限被超长的字段绕过、源码白名单守卫能被多行 `use`、`as` 别名、`prepare_cached` 等写法绕过。给审查方的要求里写明“尝试绕过源码白名单守卫”，并且让它在仓库外复制守卫去实测。端到端测试里还抓到一个已有问题：入库遮蔽对紧跟全角标点的密钥不生效（I-008）。
