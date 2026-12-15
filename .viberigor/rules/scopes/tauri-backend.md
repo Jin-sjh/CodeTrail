@@ -22,6 +22,16 @@
 
 文件系统相关命令的路径范围与密钥遮蔽约定见 [全局规则的安全一节](../project.md)。允许的根目录来自 `fixed_roots()` 加 `security::AccessScope` 里登记的目录；新增或修改文件命令时必须走 `resolve_in_scope`，改动允许范围前先在设计里写明并经用户确认。
 
+## 库、路径与恢复（N5）
+
+- 写库的键列与显示列分开：`project_key`、`path_key` 与授权表的键列只能来自 `store::path::canonical(...).key`，不能用显示路径代替。N5 的 `write_grants` 曾把显示路径写进键列，每次重建都会改掉键；由“键列等于规范化键”的测试捕获。
+- 按键比较，不按显示路径比较：授权、对账、过滤、串联查询都比较键。显示路径会在两次采集之间变化。
+- 管理命令的锁顺序：读写授权与手动指定的命令经 `with_trace_db`，先取 `swap_lock`，锁内 `recover_swap`，再打开库。恢复必须在锁内，否则并发的重建会看到半换的库。
+- 重建的版本检查放在恢复之后，被拒绝的重建要删除临时库。
+- 库结构变化时，迁移（如第 3 版到第 4 版）要有成对的降级函数（测试用），且迁移在一个事务里完成，失败时版本不变。
+- MCP 的只读打开不迁移：版本不一致时返回 `UnsupportedVersion`，不当作“全部未授权”，库文件字节不变。
+- 工具参数原样回传的值不做规范化比较（如 `read_session` 的 `source_path`，它是工具上一条结果给出的来源路径）。这是 N5 的一个明确偏离，记录在归档的 N5 设计与验证记录里（`.viberigor/changes/archive/2026-12-15-add-path-normalization/`），不要当作新的通用做法。
+
 ## 验证
 
 改动后运行 `cargo check --manifest-path src-tauri/Cargo.toml`；涉及命令契约时再用 `npm run tauri dev` 从前端实际触发。后端有 422 个 Rust 测试（`main.rs` 的 `mod tests`、`mod feature_tests`、`mod access_tests`、`mod project_access_tests`，`security.rs` 的 `tests` 与 `mask_tests`，`trace/` 下三个文件各自的 `tests`，`store/` 下各文件的 `tests`，`mcp/` 下协议、工具、白名单的 `tests`，`src-tauri/tests/` 下经真实二进制的 `mcp_pipe.rs`、`mcp_panic.rs`；文件符号链接用例在没有权限的 Windows 上会跳过，独占锁、库被打开时重建、重建时文件被锁的 3 个用例只在 Windows 上编译），改动后也运行 `cargo test --manifest-path src-tauri/Cargo.toml`；`src-tauri` 现在是库（`code_trail_lib`）加两个二进制（桌面应用 `code-trail`、MCP 程序 `codetrail-mcp`），`default-run` 指向桌面应用；改动库的公开模块后两个二进制都要编译通过（`cargo check` 会一起检查）；新增测试只用临时目录或 `src-tauri/tests/fixtures/` 下手写的虚构数据，不读取用户真实数据。例外只有三个经用户同意的冒烟测试：N1+N3 的 `trace::claude_code::tests::smoke_real_sessions`、N2 的 `store::ingest::tests::smoke_ingest_real_sessions` 和 N5b 的 `store::search::tests::smoke_search_real_sessions`（后两个把会话目录采集进临时库，跑完即删；后者在 N6 起还把临时库里的项目全部授权，对比授权层与不带授权的查询耗时，同样只输出数字）。三者都标 `#[ignore]`，设 `CODETRAIL_SMOKE=1` 才读取本机会话目录，只输出数字，不进 CI。新增类似测试要先经用户同意。
