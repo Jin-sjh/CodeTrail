@@ -361,10 +361,10 @@ fn file_history_flags_widen_the_result_independently() {
 #[test]
 fn file_history_without_a_hit_explains_exact_matching() {
     let (_d, _db, tools) = setup("tl_fh_miss");
-    for file in ["SRC/A.RS", "./src/a.rs", "src\\a.rs", "src/missing.rs"] {
+    for file in ["SRC/A.RS", "src/missing.rs"] {
         let v = ok(&tools, "file_history", json!({ "project": ALPHA, "file": file }));
         assert!(v["touches"].as_array().unwrap().is_empty());
-        assert!(v["note"].as_str().unwrap().contains("原样精确匹配"), "{v}");
+        assert!(v["note"].as_str().unwrap().contains("规范化后精确匹配"), "{v}");
     }
 }
 

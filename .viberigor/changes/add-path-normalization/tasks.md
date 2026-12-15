@@ -69,7 +69,7 @@
   - Verify: `cargo test … store::grants`；改坏复核：撤销改回原值比较，对应测试失败；全量 `cargo test …`。
   - Depends on: 2.3
 
-- [ ] 2.5 检索与读取的授权条件改键（设计 D6，`search.rs`、`access.rs`）
+- [x] 2.5 检索与读取的授权条件改键（设计 D6，`search.rs`、`access.rs`）
   - Files: `src-tauri/src/store/search.rs`（`AUTHORIZED_ONLY` 约 171 行，`project_path` 过滤约 308 行，`file_path` 过滤约 326 行，冒烟测试约 987 行）、`src-tauri/src/store/access.rs`
   - Steps:
     - 先写失败的测试：授权后经任一写法都能看到；未授权的（经任一写法）都看不到；`search`、`list`、`read_turns`、`read_session`、`file_history` 的结果一致；`file_path` 过滤按键。
