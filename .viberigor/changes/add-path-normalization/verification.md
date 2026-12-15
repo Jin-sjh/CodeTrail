@@ -46,6 +46,16 @@
 - `npm test` 未在本检查点重跑（本阶段没有改动前端）。
 - clippy（排除汇总行）：非测试目标 7 条、全部目标 23 条，与基线相同。
 
+### CP3 复核（任务 3.1–3.4）与 3.5 文档
+
+- 全量 `cargo test --manifest-path src-tauri/Cargo.toml`：库 426 通过 / 3 忽略，主程序 41，`mcp_panic` 2，`mcp_pipe` 12，0 失败。
+- `cargo clippy --all-targets`：非测试 7、全部 23，与基线相同。
+- `npm test`：27 通过；`npm run lint`：退出码 0；`npm run build`：通过（构建后已恢复 `tsconfig.tsbuildinfo`）。
+- 文档：`docs/mcp-setup.md`（`file_history` 的匹配规则）、`architecture.md`（新增 `assign_session_project`）、`domain-model.md`（项目路径、项目授权、手动指定、文件历史）已更新。
+- 规则草稿：`rule-draft-tauri-backend.md`，未写入 `.viberigor/rules/`，等待用户审阅。
+- 真实会话冒烟（`CODETRAIL_SMOKE=1`）：**未运行**，需要用户同意（按项目规则，只输出数字）。
+- 与提案验收条件的逐条对照：在阶段 5 的独立安全审查里做。审查范围：键的规则（`store/path.rs`）、授权与对账（`grants.rs`、`ingest.rs`）、查询的授权条件（`access.rs` 的 `AUTHORIZED_ONLY`、`touch_rows`、`project_sessions`）、手动指定命令的锁（`main.rs`）、迁移（`schema.rs`）。
+
 ## 规则的已知限制（CP1 确认范围）
 
 - 符号链接不解析：指向同一目录的两个路径是两个项目。
