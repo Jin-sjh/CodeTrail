@@ -159,7 +159,17 @@ fn read_grants_from(db_path: &Path) -> Result<Vec<super::grants::Grant>, StoreEr
     if !exists {
         return Ok(Vec::new());
     }
-    super::grants::read_grants(&conn)
+    // 第 3 版的授权表没有键列：按显示路径读出，键的算法与迁移相同
+    let has_key: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_access') WHERE name = 'project_key')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_key {
+        super::grants::read_grants(&conn)
+    } else {
+        super::grants::read_grants_v3(&conn)
+    }
 }
 
 /// 把授权写进新库并核对行数；任何一步失败都返回错误，由调用方放弃这次重建。
@@ -198,10 +208,11 @@ fn reconcile_grants_inner(db_path: &Path, bak: &Path) -> Result<(), StoreError> 
     let tx = conn.transaction().map_err(|e| fail(e.into()))?;
     match read_grants_from(bak) {
         Ok(kept) => {
-            let keep: HashSet<&str> = kept.iter().map(|g| g.project_path.as_str()).collect();
+            // 对账只比键（设计 D6）：显示路径在两次之间可能变化，不能作为判断依据
+            let keep: HashSet<&str> = kept.iter().map(|g| g.project_key.as_str()).collect();
             let now = super::grants::read_grants(&tx).map_err(fail)?;
-            for g in now.iter().filter(|g| !keep.contains(g.project_path.as_str())) {
-                tx.execute("DELETE FROM project_access WHERE project_path = ?1", [&g.project_path]).map_err(|e| fail(e.into()))?;
+            for g in now.iter().filter(|g| !keep.contains(g.project_key.as_str())) {
+                tx.execute("DELETE FROM project_access WHERE project_key = ?1", [&g.project_key]).map_err(|e| fail(e.into()))?;
             }
         }
         // 备份读不出来：宁可全部关闭，也不保留可能已被撤销的授权
@@ -2585,5 +2596,100 @@ mod canonical_write_tests {
         }
         let paths: std::collections::BTreeSet<&str> = rows.iter().map(|(p, _)| p.as_str()).collect();
         assert!(paths.contains("C:/Work/Demo/o1.txt") && paths.contains("C:/work/demo/o1.txt"), "{paths:?}");
+    }
+}
+
+#[cfg(test)]
+mod key_rebuild_tests {
+    use super::*;
+    use crate::store::grants::set_project_access;
+    use crate::store::test_util::TempDir;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// 把 `sess-orig.jsonl` 的 cwd 与一处文件路径换成另一种写法（虚构数据）。
+    fn write_spelled(root: &Path, name: &str, cwd: &str, file: &str) {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_code/store/sess-orig.jsonl");
+        let text = std::fs::read_to_string(src).unwrap();
+        let text = text.replace("\"cwd\":\"/work/demo\"", &format!("\"cwd\":\"{cwd}\""));
+        let text = text.replace("\"file_path\":\"/work/demo/o1.txt\"", &format!("\"file_path\":\"{file}\""));
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    /// 两种写法的同一项目加一个别的项目；授权只给前者。
+    fn setup(dir: &TempDir) -> std::path::PathBuf {
+        let root = dir.0.join("projects");
+        write_spelled(&root, "a.jsonl", "C:\\\\Work\\\\Demo", "C:\\\\Work\\\\Demo\\\\o1.txt");
+        write_spelled(&root, "b.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        write_spelled(&root, "p.jsonl", "/p/other", "/p/other/o1.txt");
+        assert_eq!(ingest_root(&dir.db(), &root, NOW).error, None);
+        let mut conn = schema::open(&dir.db()).unwrap();
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        root
+    }
+
+    fn grant_keys(db: &Path) -> Vec<String> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn.prepare("SELECT project_key FROM project_access ORDER BY 1").unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    // 重建前后已授权的键集合相同（不论会话用哪种写法）
+    #[test]
+    fn authorized_keys_are_identical_before_and_after_a_rebuild() {
+        let dir = TempDir::new("keys_rebuild");
+        let root = setup(&dir);
+        let before = grant_keys(&dir.db());
+        assert_eq!(before, vec!["c:/work/demo".to_string()]);
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_keys(&dir.db()), before);
+    }
+
+    // 源文件换了写法，显示路径变了、键没变：授权保留，并且经新写法仍然已授权
+    #[test]
+    fn a_changed_display_spelling_does_not_drop_the_grant() {
+        let dir = TempDir::new("keys_display");
+        let root = setup(&dir);
+        write_spelled(&root, "a.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_keys(&dir.db()), vec!["c:/work/demo".to_string()]);
+        let conn = Connection::open(dir.db()).unwrap();
+        assert!(crate::store::access::is_project_allowed(&conn, "C:\\Work\\Demo").unwrap());
+    }
+
+    // 第 3 版的库（授权按显示路径，没有键列）重建：授权按迁移的同一规则得到键，不丢失
+    #[test]
+    fn rebuild_from_a_v3_database_keeps_grants_by_key() {
+        let dir = TempDir::new("keys_from_v3");
+        let root = setup(&dir);
+        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V4_TO_V3).unwrap();
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_keys(&dir.db()), vec!["c:/work/demo".to_string()]);
+        let conn = Connection::open(dir.db()).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
+    }
+
+    // 对账只比键：备份里同一个键、显示路径不同，新库里的授权保留；备份里没有这个键，新库里的删除
+    #[test]
+    fn reconciliation_compares_keys_not_display_paths() {
+        let dir = TempDir::new("keys_reconcile");
+        let db = dir.0.join("new.db");
+        let bak = dir.0.join("old.db");
+        for (path, key, shown) in [(&db, "c:/work/demo", "C:/Work/Demo"), (&bak, "c:/work/demo", "c:/work/demo")] {
+            let conn = schema::open(path).unwrap();
+            conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?2, 1)", rusqlite::params![key, shown]).unwrap();
+        }
+        reconcile_grants(&db, &bak).unwrap();
+        assert_eq!(grant_keys(&db), vec!["c:/work/demo".to_string()], "同一个键，显示路径不同，仍保留");
+
+        let gone = dir.0.join("gone.db");
+        {
+            let conn = schema::open(&gone).unwrap();
+            conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/gone', '/p/gone', 1)", []).unwrap();
+        }
+        reconcile_grants(&db, &gone).unwrap();
+        assert!(grant_keys(&db).is_empty(), "备份里没有的键，新库里删除");
     }
 }

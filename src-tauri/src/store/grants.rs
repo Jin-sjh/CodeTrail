@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use super::path::canonical;
 use super::StoreError;
 
-/// 一条授权记录。
+/// 一条授权记录。授权以键为准（N5 设计 D6）；显示路径只用于展示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
+    pub project_key: String,
     pub project_path: String,
     pub granted_at_ms: i64,
 }
@@ -86,16 +87,30 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<ProjectInfo>, StoreError> 
 
 /// 读出全部授权记录（重建带过授权用）。
 pub fn read_grants(conn: &Connection) -> Result<Vec<Grant>, StoreError> {
-    let mut stmt = conn.prepare("SELECT project_path, granted_at_ms FROM project_access ORDER BY project_path")?;
-    let rows = stmt.query_map([], |r| Ok(Grant { project_path: r.get(0)?, granted_at_ms: r.get(1)? }))?;
+    let mut stmt = conn.prepare("SELECT project_key, project_path, granted_at_ms FROM project_access ORDER BY project_key")?;
+    let rows = stmt.query_map([], |r| Ok(Grant { project_key: r.get(0)?, project_path: r.get(1)?, granted_at_ms: r.get(2)? }))?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 第 3 版的授权表（按显示路径，没有键列）读出为授权记录。键按规范化规则算出，同一键有多条时取最早授权的一条，
+/// 与第 3 到第 4 版的迁移（`schema::merge_grants_v4`）相同。
+pub fn read_grants_v3(conn: &Connection) -> Result<Vec<Grant>, StoreError> {
+    let mut stmt = conn.prepare("SELECT project_path, granted_at_ms FROM project_access ORDER BY granted_at_ms, project_path")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut by_key: std::collections::BTreeMap<String, Grant> = std::collections::BTreeMap::new();
+    for row in rows {
+        let (path, granted_at_ms) = row?;
+        let key = canonical(&path).map(|c| c.key).unwrap_or_else(|| path.clone());
+        by_key.entry(key.clone()).or_insert(Grant { project_key: key, project_path: path, granted_at_ms });
+    }
+    Ok(by_key.into_values().collect())
 }
 
 /// 把授权记录写进库（重建时写进新库）。
 pub fn write_grants(tx: &Transaction, grants: &[Grant]) -> Result<(), StoreError> {
-    let mut stmt = tx.prepare("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, ?2)")?;
+    let mut stmt = tx.prepare("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?2, ?3)")?;
     for g in grants {
-        stmt.execute(rusqlite::params![g.project_path, g.granted_at_ms])?;
+        stmt.execute(rusqlite::params![g.project_key, g.project_path, g.granted_at_ms])?;
     }
     Ok(())
 }
@@ -154,7 +169,7 @@ mod tests {
         set_project_access(&mut conn, "/p/x", true, 999).unwrap();
         assert!(allowed(&conn, "/p/x"));
         let grants = read_grants(&conn).unwrap();
-        assert_eq!(grants, vec![Grant { project_path: "/p/x".into(), granted_at_ms: 100 }]);
+        assert_eq!(grants, vec![Grant { project_key: "/p/x".into(), project_path: "/p/x".into(), granted_at_ms: 100 }]);
     }
 
     // 「撤销授权」：对一个未授权的项目撤销也不出错
