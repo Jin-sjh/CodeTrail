@@ -77,7 +77,7 @@
   - Verify: `cargo test … store::search store::access`；改坏复核：把 `AUTHORIZED_ONLY` 改回原值，对应测试失败（授权后的写法变体看不到）；全量 `cargo test …`。
   - Depends on: 2.4
 
-- [ ] 2.6 重建的复制与对账按键（设计 D6，`ingest.rs`）
+- [x] 2.6 重建的复制与对账按键（设计 D6，`ingest.rs`）
   - Files: `src-tauri/src/store/ingest.rs`（约 178–203 行的对账，授权复制）
   - Steps:
     - 先写失败的测试：重建前后授权集合（按键）相同；显示路径在重建时变化（源文件被删或符号链接变化等，用虚构数据模拟“显示值不同、键相同”）不导致授权被删；对账只用键。
