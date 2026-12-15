@@ -14,14 +14,17 @@ pub struct Canon {
 
 /// 把原始路径规范化。空路径（或只含空白）得到 `None`，表示“没有路径”。
 pub fn canonical(raw: &str) -> Option<Canon> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.trim().is_empty() {
         return None;
     }
+    // 只有 Windows 形式（盘符、UNC）才去掉首尾空白。Unix 与相对路径的首尾空白是文件名的一部分，
+    // `/p/alpha ` 与 `/p/alpha` 是两个路径（安全审查 N5，用户决定 Windows only）
+    let windows = is_windows_style(raw.trim());
+    let base: &str = if windows { raw.trim() } else { raw };
     // 反斜杠换成斜杠（Windows 写法）。Unix 绝对路径（单个 `/` 开头）里的反斜杠是文件名的一部分，原样保留，
     // 否则 `/x/a\b` 与 `/x/a/b` 会得到同一个键（安全审查 N5）
-    let unix_abs = trimmed.starts_with('/') && !trimmed.starts_with("//");
-    let s = if unix_abs { trimmed.to_string() } else { trimmed.replace('\\', "/") };
+    let unix_abs = !windows && base.starts_with('/');
+    let s = if unix_abs { base.to_string() } else { base.replace('\\', "/") };
 
     // 先切出根：盘符（统一大写）、UNC（保留开头的 `//`）、单斜杠根，或相对路径。
     let bytes = s.as_bytes();
@@ -71,6 +74,13 @@ pub fn canonical(raw: &str) -> Option<Canon> {
     Some(Canon { display, key })
 }
 
+/// Windows 形式：盘符开头（`C:`），或网络路径（`\\server` / `//server`）。`t` 已去掉首尾空白。
+fn is_windows_style(t: &str) -> bool {
+    let b = t.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    drive || t.starts_with("\\\\") || t.starts_with("//")
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Root {
     Drive,
@@ -99,8 +109,16 @@ mod tests {
     }
 
     #[test]
-    fn surrounding_whitespace_is_trimmed() {
-        assert_eq!(display("  /work/demo  "), "/work/demo");
+    fn surrounding_whitespace_is_trimmed_for_windows_paths_only() {
+        assert_eq!(display("  C:\\Work\\Demo  "), "C:/Work/Demo");
+        assert_eq!(display("\t\\\\server\\share\\x \n"), "//server/share/x");
+        // Unix 与相对路径：首尾空白是名字的一部分，不去掉
+        assert_ne!(key("/p/alpha "), key("/p/alpha"));
+        assert_ne!(key(" /p/alpha"), key("/p/alpha"));
+        assert_eq!(display("/p/alpha "), "/p/alpha ");
+        assert_eq!(display("src/a.rs "), "src/a.rs ");
+        // 全空白仍然没有路径
+        assert_eq!(canonical("  \t "), None);
     }
 
     #[test]

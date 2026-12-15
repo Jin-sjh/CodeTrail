@@ -665,13 +665,13 @@ mod tests {
     #[test]
     fn file_history_matches_the_normalized_key_exactly() {
         let (_d, conn) = fh::fixture("fh_exact");
-        // 规范化后相同（斜杠方向、./、首尾空白）的写法命中同一文件
-        for file in ["src\\a.rs", "./src/a.rs", "src/a.rs "] {
+        // 规范化后相同（斜杠方向、./）的写法命中同一文件；相对路径的尾部空白是名字的一部分
+        for file in ["src\\a.rs", "./src/a.rs"] {
             let page = file_history(&conn, "/p/alpha", file, false, true, Page::first(5)).unwrap();
             assert!(!page.touches.is_empty(), "{file:?} 规范化后与 src/a.rs 相同");
         }
         // 大小写不同、空串都不命中
-        for file in ["SRC/A.RS", ""] {
+        for file in ["SRC/A.RS", "", "src/a.rs "] {
             let page = file_history(&conn, "/p/alpha", file, false, true, Page::first(5)).unwrap();
             assert!(page.touches.is_empty(), "{file:?} 应当没有命中");
         }
@@ -1103,17 +1103,18 @@ mod tests {
         assert!(list_authorized_projects(&conn).unwrap().is_empty());
     }
 
-    // 按键比较（设计 D1）：首尾空白、尾部分隔符、反斜杠都规范化后是同一项目；大小写不同、空串、不存在的项目不是
+    // 按键比较（设计 D1，首尾空白只对 Windows 形式去掉）：斜杠方向、尾部分隔符、反斜杠规范化后是同一项目；
+    // 大小写不同、Unix 路径带首尾空白、空串、不存在的项目不是
     #[test]
     fn allowed_means_same_key_only() {
         let (_d, mut conn) = db("access_exact");
         add_session_row(&conn, 1, Some("/p/Alpha"), Some(1), Some(2));
         set_project_access(&mut conn, "/p/Alpha", true, 1).unwrap();
         assert!(is_project_allowed(&conn, "/p/Alpha").unwrap());
-        for variant in [" /p/Alpha", "/p/Alpha/", "/p/Alpha ", "\\p\\Alpha"] {
+        for variant in ["/p/Alpha/", "\\p\\Alpha"] {
             assert!(is_project_allowed(&conn, variant).unwrap(), "{:?} 规范化后是同一项目", variant);
         }
-        for variant in ["/p/alpha", "", "/p/none"] {
+        for variant in ["/p/alpha", "", "/p/none", " /p/Alpha", "/p/Alpha "] {
             assert!(!is_project_allowed(&conn, variant).unwrap(), "{:?}", variant);
         }
     }
@@ -1332,17 +1333,19 @@ mod tests {
         assert_eq!(offsets, vec![3, 6], "位置只按已授权的行数前进");
     }
 
-    // 「路径写法变体」：分隔符、空白、反斜杠的写法规范化后是同一项目；大小写不同仍是另一项目
+    // 「路径写法变体」：分隔符、反斜杠的写法规范化后是同一项目；大小写不同、Unix 路径的首尾空白仍是另一项目
     #[test]
     fn path_variants_of_an_authorized_project_are_the_same_project_unless_case_differs() {
         let (_d, mut conn) = two_projects("access_variants");
         set_project_access(&mut conn, "/p/x", true, 1).unwrap();
-        for variant in ["/p/x/", "/p//x", " /p/x", "/p/x ", "\\p\\x"] {
+        for variant in ["/p/x/", "/p//x", "\\p\\x"] {
             let f = SearchFilter { project_path: Some(variant.into()), ..Default::default() };
             assert!(list(&conn, &f, SearchOrder::Newest, first_page()).is_ok(), "{:?} 同一项目", variant);
         }
-        let f = SearchFilter { project_path: Some("/P/x".into()), ..Default::default() };
-        assert!(matches!(list(&conn, &f, SearchOrder::Newest, first_page()), Err(StoreError::NotAuthorized)), "大小写不同是另一项目");
+        for variant in ["/P/x", " /p/x", "/p/x "] {
+            let f = SearchFilter { project_path: Some(variant.into()), ..Default::default() };
+            assert!(matches!(list(&conn, &f, SearchOrder::Newest, first_page()), Err(StoreError::NotAuthorized)), "{variant:?} 是另一项目");
+        }
     }
 
     // 「复制来的轮次」：X 的会话里复制自 Y 的轮次，Y 的原件是有效份，X 里看不到

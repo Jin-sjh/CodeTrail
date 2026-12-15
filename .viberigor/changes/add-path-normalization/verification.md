@@ -64,7 +64,7 @@
 |---|---|---|---|
 | 1 | 重要 | 手动指定到已授权项目后，`file_history`、`read_session`、`search` 输出的项目路径仍是会话的解析路径（可能是未授权项目），把它带了出来 | **已修**：三处输出改为视图 `session_projects` 的有效路径。回归测试 `a_reassigned_session_does_not_leak_its_parsed_project`；改回原 SQL 时失败 |
 | 2 | 重要 | Unix 绝对路径里的反斜杠被当成分隔符，`/x/a\b` 与 `/x/a/b` 得到同一个键 | **已修**：Unix 绝对路径（单个 `/` 开头）不做反斜杠替换；Windows 写法（盘符、UNC、相对）不变。回归测试 `backslashes_in_unix_absolute_paths_are_part_of_the_name` |
-| 2b | 重要（待用户决定） | 首尾空白被去掉（设计 D1 已确认的规则），所以 Unix 上 `/p/alpha ` 与 `/p/alpha` 得到同一个键。文件名首尾带空白极少见，但它确实是两个不同的路径 | **未改**：这是已确认的设计规则。请用户决定：保留（记录在案），还是只对 Windows 形式去空白 |
+| 2b | 重要（用户决定：Windows only） | 首尾空白被去掉，所以 Unix 上 `/p/alpha ` 与 `/p/alpha` 得到同一个键，但它们是两个不同的路径 | **已修**：只对 Windows 形式（盘符、UNC）去掉首尾空白；Unix 与相对路径保留。测试 `surrounding_whitespace_is_trimmed_for_windows_paths_only`（改回全部去空白则失败）；访问层三处期望随之更新（`allowed_means_same_key_only`、`file_history_matches_the_normalized_key_exactly`、`path_variants_of_an_authorized_project_are_the_same_project_unless_case_differs`）。设计 D1 已改写 |
 | 3 | 重要 | `recover_swap` 在取换库锁之前执行，并发的恢复与管理命令会交错，可能让备份被删后读到空授权 | **已修**：恢复移到取得换库锁之后，版本检查也移到恢复之后；被拒绝的重建会删除临时库。回归测试 `recovery_waits_for_the_swap_lock`；恢复移回锁前时失败 |
 | 4 | 低 | `\\?\C:\...` 前缀得到 UNC 键，与 `c:/...` 不同 | **未改**：结果是关闭（一个项目两个键），不泄露。记录在案 |
 | 5 | 低 | Unix 相对路径里 `a:b` 被当成盘符 `A:` 的形式（只在 Unix 上、只在相对路径、目录名含冒号时） | **未改**：记录在案，待用户决定是否限定盘符必须是绝对形式 |
