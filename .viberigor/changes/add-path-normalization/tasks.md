@@ -109,7 +109,7 @@
   - Verify: `cargo test …`；改坏复核：去掉取锁，对应测试失败；全量 `cargo test …`。
   - Depends on: 3.1
 
-- [ ] 3.3 三种串联查询（设计 D5）
+- [x] 3.3 三种串联查询（设计 D5）
   - Files: `src-tauri/src/store/access.rs`
   - Steps:
     - 先写失败的测试：
