@@ -56,6 +56,36 @@
 - 真实会话冒烟（`CODETRAIL_SMOKE=1`）：**未运行**，需要用户同意（按项目规则，只输出数字）。
 - 与提案验收条件的逐条对照：在阶段 5 的独立安全审查里做。审查范围：键的规则（`store/path.rs`）、授权与对账（`grants.rs`、`ingest.rs`）、查询的授权条件（`access.rs` 的 `AUTHORIZED_ONLY`、`touch_rows`、`project_sessions`）、手动指定命令的锁（`main.rs`）、迁移（`schema.rs`）。
 
+## 规格一致性
+
+本节由 vr-spec-verify 写入（只读检查，未运行测试；测试结果见上文各节）。
+
+| Dimension    | Status |
+|--------------|--------|
+| Completeness | 14/14 tasks; 13 requirements (ADDED/MODIFIED across 5 deltas: path-normalization 4, mcp-server 1, project-access 4, trace-store 3, trace-search 1); 0 REMOVED, 0 RENAMED |
+| Correctness  | 13/13 requirements mapped to code; scenario coverage: 1 scenario without a test, 2 without an explicit test, see WARNING/SUGGESTION |
+| Coherence    | Issues: 2 design decisions not followed as written (D4, D7), both already recorded as deviations |
+
+### CRITICAL
+
+无。
+
+### WARNING
+
+1. **已处理：符号链接指向同一目录（path-normalization）** — 补了 `store/path.rs` 的 `symlinks_are_not_resolved`：临时目录里的符号链接与真实目录得到两个键。本机不允许创建符号链接（已用 PowerShell 探测），该测试在这里提前返回、没有实际断言；它在允许符号链接的 Unix CI 上生效。
+2. **部分覆盖：迁移被中断（trace-store）** — `store/schema.rs:1206` 的 `a_failed_migration_rolls_back_every_step_and_leaves_version_3` 已断言回滚，并在失败后再次打开、断言版本为 4（即“下一次打开重新执行”）。仍未断言：重试后授权是否保留。剩余缺口记为 SUGGESTION。
+3. **已处理：D7 与代码不一致** — 已修订 `design.md` 的 D7，改为 `read_session` 的 `source_path` 原样比较，原因见上文 3.4 的记录。
+4. **已处理：D4 与代码不一致** — 已修订 `design.md` 的 D4 为“先取锁，锁内恢复”，与 `main.rs:2101` 经 `with_trace_db` 的实现一致。
+
+### SUGGESTION
+
+- **没有项目路径的会话迁移后键为空（trace-store）**：`store/schema.rs` 的迁移有这个行为，但没有直接断言它的测试。建议补一个第 3 版库的用例。
+- **显示路径取最早入库的写法（path-normalization）**：实现在 `store/grants.rs:75-78`（按 `MIN(session_id)`），没有测试直接断言。建议补一个两种写法的用例。
+
+### Assessment
+
+No critical issues. The 4 warnings are handled above: 2 design revisions made, 1 test added (not exercised on this machine), 1 partially covered (remaining gap is a SUGGESTION). The checks read code and artifacts only; the test suite is run separately in the verification section above.
+
 ## 阶段 5 独立安全审查（N5，代码阅读为主）
 
 审查范围：提交 fe445c5..24d92af。由独立的审查代理按只读方式审阅，结论逐条核对代码后处理。
