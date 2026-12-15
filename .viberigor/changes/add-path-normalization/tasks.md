@@ -93,7 +93,7 @@
 
 ## 3. 手动指定、串联查询、MCP 参数（CP3）
 
-- [ ] 3.1 手动指定（设计 D4）
+- [x] 3.1 手动指定（设计 D4）
   - Files: `src-tauri/src/store/grants.rs` 或新的 `store/assign.rs`、`src-tauri/src/store/schema.rs`（视图已在 2.1）
   - Steps:
     - 先写失败的测试：指定后 `session_projects` 视图按指定的键；`sessions.project_path` 不变；清除后回到解析器的值；没有解析器值的会话清除后回到未归属；目标为空返回错误且不留记录；重新采集不覆盖指定。
