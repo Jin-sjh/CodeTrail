@@ -12,7 +12,7 @@
 
 ## 1. 规范化规则（CP1）
 
-- [ ] 1.1 `store::path` 的规则与测试
+- [x] 1.1 `store::path` 的规则与测试
   - Files: `src-tauri/src/store/path.rs`（新）、`src-tauri/src/store/mod.rs`（`pub(crate) mod path;`）
   - Steps:
     - 先写失败的测试：去首尾空白；空串与只含空白得到 `None`；`\` 统一；合并连续分隔符；去 `.` 段；`..` 词法解析且不跨盘符或根；尾部分隔符去掉（`/`、`C:/` 保留）；盘符大写；相对路径保持相对；UNC `\\server\share\x` 得到 `//server/share/x`；`key` 对盘符路径和 UNC 路径全小写，其他路径与 `display` 相同；`c:/work/demo` 与 `C:\Work\Demo\` 得到同一个键。
@@ -20,7 +20,7 @@
   - Verify: `cargo test … store::path`；改坏复核：去掉盘符大写、去掉小写折叠、把 `..` 改为不处理各一次，对应测试失败；全量 `cargo test …`。
   - Depends on: 无
 
-- [ ] 1.2 CP1 复核
+- [x] 1.2 CP1 复核
   - Files: `.viberigor/changes/add-path-normalization/verification.md`（按模板新建）
   - Steps: 记录 1.1 的测试数和全量测试结果；列出规则的已知限制（符号链接不合并、Unix 上的 `C:` 目录被折叠、相对路径不与绝对路径合并）。
   - Verify: 全量 `cargo test …` 通过数等于基线加 1.1 新增的测试数。

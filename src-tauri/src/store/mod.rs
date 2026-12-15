@@ -13,6 +13,7 @@ pub mod access;
 pub mod grants;
 pub mod ingest;
 pub mod mask;
+pub mod path;
 pub mod schema;
 pub mod search;
 pub(crate) mod search_index;
