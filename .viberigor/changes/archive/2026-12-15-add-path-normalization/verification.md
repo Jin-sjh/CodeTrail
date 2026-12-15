@@ -56,6 +56,29 @@
 - 真实会话冒烟（`CODETRAIL_SMOKE=1`）：**未运行**，需要用户同意（按项目规则，只输出数字）。
 - 与提案验收条件的逐条对照：在阶段 5 的独立安全审查里做。审查范围：键的规则（`store/path.rs`）、授权与对账（`grants.rs`、`ingest.rs`）、查询的授权条件（`access.rs` 的 `AUTHORIZED_ONLY`、`touch_rows`、`project_sessions`）、手动指定命令的锁（`main.rs`）、迁移（`schema.rs`）。
 
+### 冒烟运行的数字（2026-12-15，release 构建）
+
+命令：`CODETRAIL_SMOKE=1 cargo test --release --manifest-path src-tauri/Cargo.toml --lib smoke -- --ignored --nocapture`，运行 `trace::claude_code::tests::smoke_real_sessions`、`store::ingest::tests::smoke_ingest_real_sessions`、`store::search::tests::smoke_search_real_sessions`，共 3 个，全部通过，耗时 244 s。只输出数字；临时库运行结束后删除。
+
+本机约 1036 个会话文件（主会话 168，子 agent 868，其中带元信息 535）。
+
+| 项目 | 结果 |
+|---|---|
+| 首次采集（1036 个文件） | 90.5 s；失败 0；写入轮次 6646、动作 85219；遮蔽 9198 处 |
+| 没有变化的再采集 | 5.0 s；跳过 1036，处理 0 |
+| 一个文件变化后的增量采集 | 3.2 s；处理 1 个文件，单元增量 1 |
+| 重采单元最多的文件（3876 个单元） | 3.3 s；新建 0 个单元 |
+| 全部文件重采 | 33.1 s；单元 41032 → 41032，新建 4，库 685.1 MiB |
+| 迁移（第 1 版 379.6 MiB → 第 4 版 684.4 MiB） | 39.3 s，WAL 峰值 64.0 MiB；检索单元 41031，全部有规范键 |
+| `optimize` | 10.4 s；库 685.9 MiB，没有收益 |
+| 长词查询第一页（迁移后 / optimize 后，ms） | `error` 146 / 162；`function` 66 / 68；`.rs` 47 / 46；`src/` 107 / 104；`cargo test` 29 / 28 |
+| 短词查询第一页（迁移后 / optimize 后，ms） | `错误 信息` 762 / 760；`报错` 685 / 683；`密钥` 690 / 690；`fn` 676 / 679 |
+| 授权项目 49 个：不带授权 / 带授权第一页（ms） | `error` 148 / 143；`function` 69 / 62；`.rs` 45 / 43；`src/` 110 / 100；`cargo test` 29 / 23；`错误 信息` 765 / 796；`报错` 689 / 690；`密钥` 686 / 692；`fn` 685 / 681 |
+| 只读列表（不带授权 / 带授权，ms） | 250 / 275 |
+| 完整性检查 | `integrity ok` |
+
+说明：短词（少于 3 个字）走 LIKE 普通匹配，是本次最慢的路径，约 0.7 s；长词约 30–160 ms。授权过滤对耗时的影响很小。
+
 ## 规格一致性
 
 本节由 vr-spec-verify 写入（只读检查，未运行测试；测试结果见上文各节）。
