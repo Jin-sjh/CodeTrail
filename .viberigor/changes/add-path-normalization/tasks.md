@@ -85,7 +85,7 @@
   - Verify: `cargo test … store::ingest`；改坏复核：对账改回显示值比较，对应测试失败；全量 `cargo test …`。
   - Depends on: 2.5
 
-- [ ] 2.7 CP2 复核
+- [x] 2.7 CP2 复核
   - Files: `.viberigor/changes/add-path-normalization/verification.md`
   - Steps: 记录 2.1–2.6 的测试数与全量结果；迁移夹具库前后对照（版本、授权数、会话数、动作数不变，路径规范化）；`clippy` 警告数与基线比较。
   - Verify: 全量 `cargo test …` 通过；clippy 不新增警告。
