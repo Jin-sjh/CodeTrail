@@ -101,7 +101,7 @@
   - Verify: `cargo test …`（对应模块）；改坏复核：让视图忽略指定，对应测试失败；全量 `cargo test …`。
   - Depends on: 2.7
 
-- [ ] 3.2 指定命令与重建互斥（设计 D4、D6）
+- [x] 3.2 指定命令与重建互斥（设计 D4、D6）
   - Files: `src-tauri/src/main.rs`（新命令 `assign_session_project` 及其核心函数）、`src-tauri/src/store/ingest.rs`（重建复制指定表）
   - Steps:
     - 先写失败的测试：命令先 `recover_swap` 再取 `swap_lock`；重建期间写入的指定不丢失（用钩子在换库前后断言锁被持有，沿用 N6 的 `try_lock` 做法）；重建后指定保留，键按新规则算。

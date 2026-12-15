@@ -3,10 +3,53 @@
 //! 指定只改视图 `session_projects` 的结果，`sessions.project_path` 保留解析器给出的值。
 //! 指定按（来源、会话编号、源文件路径）对应会话；重新采集会重写会话行，但不会丢失指定。
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 
 use super::path::canonical;
 use super::StoreError;
+
+/// 一条手动指定（重建时复制用）。键不保存：写入新库时按新规则从显示路径重算（设计 D4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    pub source: String,
+    pub source_session_id: String,
+    pub source_path: String,
+    pub project_path: String,
+    pub assigned_at_ms: i64,
+}
+
+/// 读出全部手动指定。
+pub fn read_assignments(conn: &Connection) -> Result<Vec<Assignment>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT source, source_session_id, source_path, project_path, assigned_at_ms
+           FROM session_project_assignments ORDER BY source, source_session_id, source_path",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Assignment {
+            source: r.get(0)?,
+            source_session_id: r.get(1)?,
+            source_path: r.get(2)?,
+            project_path: r.get(3)?,
+            assigned_at_ms: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 把手动指定写进新库。键从显示路径按新规则重算；任何一条无法规范化都返回错误，由调用方放弃这次重建。
+pub fn write_assignments(tx: &Transaction, list: &[Assignment]) -> Result<(), StoreError> {
+    let mut stmt = tx.prepare(
+        "INSERT INTO session_project_assignments (source, source_session_id, source_path, project_key, project_path, assigned_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for a in list {
+        let Some(c) = canonical(&a.project_path) else {
+            return Err(StoreError::InvalidProject);
+        };
+        stmt.execute(params![a.source, a.source_session_id, a.source_path, c.key, c.display, a.assigned_at_ms])?;
+    }
+    Ok(())
+}
 
 /// 把一个会话指定到项目。目标按规范化规则处理；无法规范化（空白、`.` 等）返回 `InvalidProject`，不留记录。
 pub fn assign_session_project(

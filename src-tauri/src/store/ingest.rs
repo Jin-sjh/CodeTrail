@@ -111,6 +111,11 @@ pub(crate) fn rebuild_inner(
         hook(RebuildStep::GrantsRead);
         write_grants_to(&tmp, &grants)
             .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：授权带不进新库: {}", e)))?;
+        // 手动指定同样先读出、再写进新库（设计 D4）；第 3 版没有这张表，没有指定
+        let assignments = read_assignments_from(db_path)
+            .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：读不出原库里的手动指定: {}", e)))?;
+        write_assignments_to(&tmp, &assignments)
+            .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：手动指定带不进新库: {}", e)))?;
         let conn = Connection::open(&tmp)?;
         let _: String = conn.pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))?;
         Ok(())
@@ -170,6 +175,37 @@ fn read_grants_from(db_path: &Path) -> Result<Vec<super::grants::Grant>, StoreEr
     } else {
         super::grants::read_grants_v3(&conn)
     }
+}
+
+/// 读出一个库里的手动指定；库不存在或没有这张表（第 3 版）时没有指定。
+fn read_assignments_from(db_path: &Path) -> Result<Vec<super::assign::Assignment>, StoreError> {
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'session_project_assignments')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    super::assign::read_assignments(&conn)
+}
+
+/// 把手动指定写进新库并核对行数。
+fn write_assignments_to(tmp: &Path, list: &[super::assign::Assignment]) -> Result<(), StoreError> {
+    let mut conn = Connection::open(tmp)?;
+    let tx = conn.transaction()?;
+    super::assign::write_assignments(&tx, list)?;
+    tx.commit()?;
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_project_assignments", [], |r| r.get(0))?;
+    if usize::try_from(n).ok() != Some(list.len()) {
+        return Err(StoreError::Io(format!("手动指定写入新库后行数对不上（应有 {} 条，实际 {} 条）", list.len(), n)));
+    }
+    Ok(())
 }
 
 /// 把授权写进新库并核对行数；任何一步失败都返回错误，由调用方放弃这次重建。
@@ -2657,6 +2693,31 @@ mod key_rebuild_tests {
         assert_eq!(grant_keys(&dir.db()), vec!["c:/work/demo".to_string()]);
         let conn = Connection::open(dir.db()).unwrap();
         assert!(crate::store::access::is_project_allowed(&conn, "C:\\Work\\Demo").unwrap());
+    }
+
+    // 重建保留手动指定，键按新规则重算（设计 D4）
+    #[test]
+    fn rebuild_keeps_manual_assignments_with_recomputed_keys() {
+        let dir = TempDir::new("assign_rebuild");
+        let root = setup(&dir);
+        let (source, sid, spath) = {
+            let conn = schema::open(&dir.db()).unwrap();
+            conn.query_row(
+                "SELECT source, source_session_id, source_path FROM sessions WHERE source_path LIKE '%a.jsonl'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .unwrap()
+        };
+        crate::store::assign::assign_session_project(&Connection::open(dir.db()).unwrap(), &source, &sid, &spath, "C:\\Target", 7).unwrap();
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        let conn = Connection::open(dir.db()).unwrap();
+        let (key, shown): (String, String) = conn
+            .query_row("SELECT project_key, project_path FROM session_projects WHERE source_session_id = ?1", [&sid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((key.as_str(), shown.as_str()), ("c:/target", "C:/Target"), "指定保留，键按新规则算");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_project_assignments", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 
     // 第 3 版的库（授权按显示路径，没有键列）重建：授权按迁移的同一规则得到键，不丢失
