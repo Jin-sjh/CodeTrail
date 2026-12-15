@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
@@ -354,9 +355,29 @@ pub(in crate::store) fn file_history_rows(
     include_failed: bool,
     page: Page,
 ) -> Result<FileHistoryPage, StoreError> {
-    // 项目与文件都按规范化后的键比较；无法规范化的值为 NULL，不匹配任何行
-    let project_key = canonical(project).map(|c| c.key);
+    touch_rows(conn, Some(project), file, modified_only, include_failed, page)
+}
+
+/// 文件在已授权项目里的触达，跨来源合并（设计 D5-2）：同一文件的两种写法得到同一批，未授权的不计。
+pub fn file_trail(conn: &Connection, file: &str, modified_only: bool, include_failed: bool, page: Page) -> Result<FileHistoryPage, StoreError> {
+    touch_rows(conn, None, file, modified_only, include_failed, page)
+}
+
+/// 文件的触达（一个动作一行）。`project` 为 `Some` 时只看这个项目的会话，为 `None` 时跨项目。
+/// 两种情况都经 `AUTHORIZED_ONLY`。文件与项目都按规范化后的键比较；无法规范化的值为 NULL，不匹配任何行。
+fn touch_rows(
+    conn: &Connection,
+    project: Option<&str>,
+    file: &str,
+    modified_only: bool,
+    include_failed: bool,
+    page: Page,
+) -> Result<FileHistoryPage, StoreError> {
     let file_key = canonical(file).map(|c| c.key);
+    let (scope, limit_at) = match project {
+        Some(_) => ("AND s.id IN (SELECT session_id FROM session_projects WHERE project_key = ?2)", 3),
+        None => ("", 2),
+    };
     // 一个动作对同一路径可能有多条触达：EXISTS 保证一个动作只出一行，触达类型有写取写
     let sql = format!(
         "SELECT s.source, s.source_session_id, s.project_path, s.source_path, a.source_line, t.idx, a.idx, a.tool_name,
@@ -369,34 +390,26 @@ pub(in crate::store) fn file_history_rows(
            JOIN sessions s ON s.id = t.session_id
           WHERE a.is_canonical = 1
             AND {authorized}
-            AND s.id IN (SELECT session_id FROM session_projects WHERE project_key = ?2)
+            {scope}
             AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path_key = ?1 {write})
             {failed}
           ORDER BY time DESC NULLS LAST, s.source_path, a.source_line, t.idx, a.idx, a.id
-          LIMIT ?3 OFFSET ?4",
+          LIMIT ?{limit_at} OFFSET ?{offset_at}",
         authorized = AUTHORIZED_ONLY,
+        scope = scope,
         write = if modified_only { "AND f.access = 'write'" } else { "" },
         failed = if include_failed { "" } else { "AND coalesce(a.is_error, 0) = 0" },
+        limit_at = limit_at,
+        offset_at = limit_at + 1,
     );
     let limit = page.effective_limit();
-    let mut touches: Vec<FileTouch> = conn
-        .prepare(&sql)?
-        .query_map(rusqlite::params![file_key, project_key, i64::from(limit) + 1, i64::from(page.offset)], |r| {
-            Ok(FileTouch {
-                source: r.get(0)?,
-                session_id: r.get(1)?,
-                project_path: r.get(2)?,
-                source_path: r.get(3)?,
-                source_line: r.get(4)?,
-                turn_index: r.get(5)?,
-                action_index: r.get(6)?,
-                tool_name: r.get(7)?,
-                access: r.get(8)?,
-                is_error: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
-                time_ms: r.get(10)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
+    let mut args = vec![opt_text(file_key)];
+    if let Some(p) = project {
+        args.push(opt_text(canonical(p).map(|c| c.key)));
+    }
+    args.push(Value::Integer(i64::from(limit) + 1));
+    args.push(Value::Integer(i64::from(page.offset)));
+    let mut touches: Vec<FileTouch> = conn.prepare(&sql)?.query_map(rusqlite::params_from_iter(args), map_touch)?.collect::<Result<_, _>>()?;
     let next_offset = if touches.len() > limit as usize {
         touches.truncate(limit as usize);
         Some(page.offset + limit)
@@ -404,6 +417,95 @@ pub(in crate::store) fn file_history_rows(
         None
     };
     Ok(FileHistoryPage { touches, next_offset })
+}
+
+fn opt_text(v: Option<String>) -> Value {
+    v.map_or(Value::Null, Value::Text)
+}
+
+fn map_touch(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileTouch> {
+    Ok(FileTouch {
+        source: r.get(0)?,
+        session_id: r.get(1)?,
+        project_path: r.get(2)?,
+        source_path: r.get(3)?,
+        source_line: r.get(4)?,
+        turn_index: r.get(5)?,
+        action_index: r.get(6)?,
+        tool_name: r.get(7)?,
+        access: r.get(8)?,
+        is_error: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+        time_ms: r.get(10)?,
+    })
+}
+
+/// 一个会话在项目会话列表里的一行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectSession {
+    pub source: String,
+    pub session_id: String,
+    pub source_path: String,
+    pub project_path: Option<String>,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+}
+
+/// 项目会话的一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectSessionsPage {
+    pub sessions: Vec<ProjectSession>,
+    pub next_offset: Option<u32>,
+}
+
+/// 某项目下所有来源的会话，按开始时间从新到旧（设计 D5-1）。未授权的项目返回 `NotAuthorized`。
+pub fn project_sessions(conn: &Connection, project: &str, page: Page) -> Result<ProjectSessionsPage, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    if !is_project_allowed(&tx, project)? {
+        return Err(StoreError::NotAuthorized);
+    }
+    let key = canonical(project).map(|c| c.key);
+    let limit = page.effective_limit();
+    let sql = format!(
+        "SELECT s.source, s.source_session_id, s.source_path, sp.project_path, s.started_at_ms, s.ended_at_ms
+           FROM sessions s
+           JOIN session_projects sp ON sp.session_id = s.id
+          WHERE sp.project_key = ?1 AND {authorized}
+          ORDER BY s.started_at_ms DESC NULLS LAST, s.source_path, s.source_session_id
+          LIMIT ?2 OFFSET ?3",
+        authorized = AUTHORIZED_ONLY,
+    );
+    let mut sessions: Vec<ProjectSession> = tx
+        .prepare(&sql)?
+        .query_map(rusqlite::params![key, i64::from(limit) + 1, i64::from(page.offset)], |r| {
+            Ok(ProjectSession {
+                source: r.get(0)?,
+                session_id: r.get(1)?,
+                source_path: r.get(2)?,
+                project_path: r.get(3)?,
+                started_at_ms: r.get(4)?,
+                ended_at_ms: r.get(5)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let next_offset = if sessions.len() > limit as usize {
+        sessions.truncate(limit as usize);
+        Some(page.offset + limit)
+    } else {
+        None
+    };
+    Ok(ProjectSessionsPage { sessions, next_offset })
+}
+
+/// 某项目在时间段内的动作（半开区间 `[from_ms, to_ms)`），按时间从新到旧（设计 D5-3）。
+pub fn project_activity_between(conn: &Connection, project: &str, from_ms: i64, to_ms: i64, page: Page) -> Result<SearchPage, StoreError> {
+    let filter = SearchFilter {
+        project_path: Some(project.to_string()),
+        from_ms: Some(from_ms),
+        to_ms: Some(to_ms),
+        kinds: UnitKinds::Actions,
+        ..Default::default()
+    };
+    scoped(conn, &filter, |c| list_in(c, &filter, SearchOrder::Newest, page, Scope::Authorized))
 }
 
 /// 授权后的关键词检索（design D4）：只返回已授权项目的轮次和动作。参数、结果与 `store::search::search` 相同，
@@ -1308,7 +1410,7 @@ mod key_tests {
     use crate::store::grants::set_project_access;
     use crate::store::schema;
     use crate::store::search::tests::{add_action, add_session, add_turn, sync};
-    use crate::store::test_util::TempDir;
+    use crate::store::test_util::{add_session_row, TempDir};
 
     fn db(name: &str) -> (TempDir, Connection) {
         let dir = TempDir::new(name);
@@ -1389,5 +1491,50 @@ mod key_tests {
         let page = list(&conn, &f, SearchOrder::Oldest, Page::first(50)).unwrap();
         assert!(!page.hits.is_empty(), "文件过滤按键");
         assert!(page.hits.iter().all(|h| h.project_path.as_deref() != Some("/p/other")), "{page:?}");
+    }
+
+    // 项目会话：跨来源（这里两种写法、同一项目）按开始时间从新到旧，不含别的项目；未授权报 NotAuthorized
+    #[test]
+    fn project_sessions_lists_every_spelling_newest_first() {
+        let (_d, mut conn) = db("keys_sessions");
+        add_session_row(&conn, 1, Some("C:\\Work\\Demo"), Some(100), Some(110));
+        add_session_row(&conn, 2, Some("c:/work/demo"), Some(300), Some(310));
+        add_session_row(&conn, 3, Some("/p/other"), Some(200), Some(210));
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        let page = project_sessions(&conn, "c:\\work\\demo", Page::first(20)).unwrap();
+        let ids: Vec<&str> = page.sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["s2", "s1"], "两种写法的会话都在，新的在前，/p/other 不在");
+        assert!(page.next_offset.is_none());
+        assert!(matches!(project_sessions(&conn, "/p/other", Page::first(20)), Err(StoreError::NotAuthorized)));
+    }
+
+    // 串联文件：跨项目，只含已授权项目的触达；两种写法同一批
+    #[test]
+    fn file_trail_is_across_projects_but_only_authorized() {
+        let (_d, mut conn) = db("keys_trail");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        for spelling in ["C:\\Work\\Demo\\o1.txt", "c:/work/demo/o1.txt"] {
+            let page = file_trail(&conn, spelling, false, true, Page::first(20)).unwrap();
+            assert_eq!(page.touches.len(), 2, "只有授权项目的两条：{spelling}");
+        }
+        // 授权 /p/other 之后，同一文件多一条（它的会话也在）
+        set_project_access(&mut conn, "/p/other", true, 2).unwrap();
+        assert_eq!(file_trail(&conn, "C:/Work/Demo/o1.txt", false, true, Page::first(20)).unwrap().touches.len(), 3);
+    }
+
+    // 时间段内的项目活动：只含时间范围内的动作（半开区间）；别的项目和未授权的不计
+    #[test]
+    fn project_activity_between_is_bounded_by_time_and_project() {
+        let (_d, mut conn) = db("keys_activity");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        // 动作时间：Demo 1100、2100；/p/other 3100
+        let page = project_activity_between(&conn, "c:/work/demo", 1000, 2500, Page::first(20)).unwrap();
+        assert_eq!(page.hits.len(), 2, "{page:?}");
+        assert!(page.hits.iter().all(|h| h.project_path.as_deref() != Some("/p/other")));
+        let narrow = project_activity_between(&conn, "C:/Work/Demo", 1000, 2000, Page::first(20)).unwrap();
+        assert_eq!(narrow.hits.len(), 1, "半开区间：2000 不含");
+        assert!(matches!(project_activity_between(&conn, "/p/other", 0, 9999, Page::first(20)), Err(StoreError::NotAuthorized)));
     }
 }
