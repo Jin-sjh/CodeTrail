@@ -60,7 +60,7 @@
 不做文件备份。迁移在一个立即事务里完成，失败时回滚，库保持版本 3。理由：文件备份（`trace.db.bak`）与重建换库的 `.bak` 约定冲突：`recover_swap` 见到 `.bak` 就会对账并删除它，升级后规范形式与备份的原样字符串不一致，会误删授权；文件复制还要处理 WAL（需先 checkpoint）。事务回滚已经足够，且不会留下第二份可能过期的副本。
 
 步骤：
-1. 在事务外（只读）计算映射：对 `sessions.project_path` 和 `file_touches.path` 的每个不同值算出 `Canon`。纯计算，没有 IO，不占写锁。
+1. 映射：对 `sessions.project_path` 和 `file_touches.path` 的每个不同值算出 `Canon`。**调整（任务 2.2）：映射放在事务内算。** 规范化没有 IO，放在事务内的代价只是 CPU 时间，而放在事务外会与并发写入竞争，迁移后可能留下未规范化的新路径。
 2. 立即事务（`BEGIN IMMEDIATE`），复查版本是 3，然后：
    a. 加列 `sessions.project_key`、`file_touches.path_key`、`project_access.project_key`、`project_access.project_path`，建索引；
    b. 用映射更新 `sessions.project_path/project_key`、`file_touches.path/path_key`；
