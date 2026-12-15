@@ -36,7 +36,7 @@
 
 `pub fn canonical(raw: &str) -> Option<Canon>`，`Canon { display: String, key: String }`。
 
-1. 去掉首尾空白；空串得到 `None`（未归属，或查询参数无效）。
+1. 首尾空白：只对 Windows 形式（盘符、UNC）去掉；Unix 与相对路径的首尾空白是名字的一部分，原样保留（安全审查后，用户决定 Windows only）。空串或全空白得到 `None`（未归属，或查询参数无效）。
 2. 把 `\` 统一为 `/`。UNC 路径 `\\server\share\x`（规范化后 `//server/share/x`）保留开头的两个斜杠。
 3. 合并连续的 `/`（UNC 开头除外），去掉 `.` 段，词法解析 `..`（不跨过盘符或根）。
 4. 去掉尾部 `/`（根与盘符根除外：`/`、`C:/`）。
