@@ -166,9 +166,9 @@ pub(in crate::store) enum Scope {
     Authorized,
 }
 
-/// 授权条件：项目路径非空，并且在授权表里。没有项目路径（NULL）的会话不满足 `IN`，永远不出现。
-/// 作为第二道保险，不依赖调用方先检查过项目过滤。
-pub(in crate::store) const AUTHORIZED_ONLY: &str = "s.project_path <> '' AND s.project_path IN (SELECT project_path FROM project_access)";
+/// 授权条件：会话在视图 `session_projects` 里的项目（含手动指定）的键在授权表里（N5 设计 D6）。
+/// 没有项目的会话（键为 NULL）不满足连接条件，永远不出现。作为第二道保险，不依赖调用方先检查过项目过滤。
+pub(in crate::store) const AUTHORIZED_ONLY: &str = "EXISTS (SELECT 1 FROM session_projects sp JOIN project_access pa ON pa.project_key = sp.project_key WHERE sp.session_id = s.id)";
 
 pub(in crate::store) fn search_in(
     conn: &Connection,
@@ -306,8 +306,14 @@ fn run(
         args.push(Value::Text(term.clone()));
     }
     if let Some(p) = &filter.project_path {
-        conds.push("s.project_path = ?".into());
-        args.push(Value::Text(p.clone()));
+        // 项目按规范化后的键比较；空白或无法规范化的路径不匹配任何会话
+        match crate::store::path::canonical(p) {
+            Some(c) => {
+                conds.push("EXISTS (SELECT 1 FROM session_projects sp WHERE sp.session_id = s.id AND sp.project_key = ?)".into());
+                args.push(Value::Text(c.key));
+            }
+            None => conds.push("0".into()),
+        }
     }
     if let Some(src) = &filter.source {
         conds.push("s.source = ?".into());
@@ -322,14 +328,20 @@ fn run(
         args.push(Value::Integer(to));
     }
     if let Some(path) = &filter.file_path {
-        conds.push(
-            "((u.kind = 'action' AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path = ?))
-              OR (u.kind = 'turn' AND EXISTS (SELECT 1 FROM actions a2 JOIN file_touches f ON f.action_id = a2.id
-                                               WHERE a2.turn_id = t.id AND f.path = ?)))"
-                .into(),
-        );
-        args.push(Value::Text(path.clone()));
-        args.push(Value::Text(path.clone()));
+        // 文件按触达路径的键比较（N5 设计 D6）
+        match crate::store::path::canonical(path) {
+            Some(c) => {
+                conds.push(
+                    "((u.kind = 'action' AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path_key = ?))
+                      OR (u.kind = 'turn' AND EXISTS (SELECT 1 FROM actions a2 JOIN file_touches f ON f.action_id = a2.id
+                                                       WHERE a2.turn_id = t.id AND f.path_key = ?)))"
+                        .into(),
+                );
+                args.push(Value::Text(c.key.clone()));
+                args.push(Value::Text(c.key));
+            }
+            None => conds.push("0".into()),
+        }
     }
     match filter.kinds {
         UnitKinds::Both => {}
@@ -429,11 +441,20 @@ pub(crate) mod tests {
         )
         .unwrap();
         let file_id = conn.last_insert_rowid();
+        // 与写入时的规则一致：规范形式与键（N5 设计 D8）
+        let canon = crate::store::path::canonical(project);
         conn.execute(
             "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, models, observed_session_ids,
                                    diagnostics, status_kind, schema_version, source_path)
-             VALUES (?1, ?2, ?3, ?4, ?4, '[]', '[]', '[]', 'complete', 1, ?5)",
-            params![file_id, source, format!("sid-{}", path), project, path],
+             VALUES (?1, ?2, ?3, ?4, ?5, '[]', '[]', '[]', 'complete', 1, ?6)",
+            params![
+                file_id,
+                source,
+                format!("sid-{}", path),
+                canon.as_ref().map(|c| c.display.as_str()),
+                canon.as_ref().map(|c| c.key.as_str()),
+                path
+            ],
         )
         .unwrap();
         conn.last_insert_rowid()
@@ -472,9 +493,13 @@ pub(crate) mod tests {
         .unwrap();
         let aid = conn.last_insert_rowid();
         for (i, path) in touches.iter().enumerate() {
+            let (display, key) = match crate::store::path::canonical(path) {
+                Some(c) => (c.display, Some(c.key)),
+                None => (path.to_string(), None),
+            };
             conn.execute(
-                "INSERT INTO file_touches (action_id, idx, path, access) VALUES (?1, ?2, ?3, 'write')",
-                params![aid, i as i64, path],
+                "INSERT INTO file_touches (action_id, idx, path, path_key, access) VALUES (?1, ?2, ?3, ?4, 'write')",
+                params![aid, i as i64, display, key],
             )
             .unwrap();
         }
@@ -985,7 +1010,7 @@ pub(crate) mod tests {
         // 3b. 授权查询层（N6）：临时库里授权全部项目，同样的查询并排比较耗时（只输出数字）
         conn.execute(
             "INSERT OR IGNORE INTO project_access (project_key, project_path, granted_at_ms)
-             SELECT DISTINCT project_path, project_path, 0 FROM sessions WHERE project_path IS NOT NULL AND project_path <> ''",
+             SELECT DISTINCT project_key, project_path, 0 FROM sessions WHERE project_key IS NOT NULL",
             [],
         )
         .unwrap();

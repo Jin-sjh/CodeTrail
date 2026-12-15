@@ -67,7 +67,7 @@ fn definitions() -> Vec<Value> {
         ),
         definition(
             "file_history",
-            "某个文件在已授权项目里被修改（或读取）的历史，从新到旧。路径按库里存的原样精确匹配。",
+            "某个文件在已授权项目里被修改（或读取）的历史，从新到旧。路径按规范化规则精确匹配（大小写敏感；斜杠方向、./ 与尾部分隔符不影响）。",
             paging_properties(json!({
                 "project": { "type": "string", "description": "项目路径" },
                 "file": { "type": "string", "description": "文件路径，与库里存的完全相等" },
@@ -229,7 +229,7 @@ impl Tools {
         };
         let mut payload = page_payload("touches", &result.touches, result.next_offset.is_some(), fp, offset, RESPONSE_OVERHEAD, render);
         if offset == 0 && result.touches.is_empty() {
-            payload["note"] = json!("没有命中。文件路径按库里存的原样精确匹配（大小写、斜杠方向、相对还是绝对写法都要一致）；可以先用 project_activity 的 kinds=actions 看库里存的写法。");
+            payload["note"] = json!("没有命中。文件路径按规范化后精确匹配（大小写、相对还是绝对写法都要一致；斜杠方向与 ./ 不影响）；可以先用 project_activity 的 kinds=actions 看库里存的写法。");
         }
         Ok(payload)
     }
