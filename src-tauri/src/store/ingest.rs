@@ -1818,7 +1818,7 @@ mod tests {
         assert_eq!((r.error.as_deref(), r.files_processed), (None, 1));
         let mut conn = schema::open(&dir.db()).unwrap();
         // 虚构会话没有项目路径：给它一个，再授权
-        conn.execute("UPDATE sessions SET project_path = '/work/demo'", []).unwrap();
+        conn.execute("UPDATE sessions SET project_path = '/work/demo', project_key = '/work/demo'", []).unwrap();
         // 授权之前什么都查不到（对照在下面）
         let first = Page::first(MAX_PAGE);
         assert!(access::list(&conn, &SearchFilter::default(), SearchOrder::Newest, first).unwrap().hits.is_empty());

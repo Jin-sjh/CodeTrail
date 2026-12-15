@@ -259,6 +259,7 @@ impl From<rusqlite::Error> for StoreError {
 pub(crate) mod test_util {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use super::path;
 
     /// 临时目录下的唯一子目录，测试结束由 `Drop` 删除。
     pub struct TempDir(pub PathBuf);
@@ -289,11 +290,21 @@ pub(crate) mod test_util {
         )
         .unwrap();
         let file_id = conn.last_insert_rowid();
+        // 与写入时的规则一致：项目路径存规范形式，键同时写入（N5 设计 D8）
+        let canon = project.and_then(path::canonical);
         conn.execute(
-            "INSERT INTO sessions (file_id, source, source_session_id, project_path, started_at_ms, ended_at_ms,
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, started_at_ms, ended_at_ms,
                                    models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
-             VALUES (?1, 'claude_code', ?2, ?3, ?4, ?5, '[]', '[]', '[]', 'ok', 1, ?6)",
-            rusqlite::params![file_id, format!("s{}", n), project, started, ended, format!("/src/{}.jsonl", n)],
+             VALUES (?1, 'claude_code', ?2, ?3, ?4, ?5, ?6, '[]', '[]', '[]', 'ok', 1, ?7)",
+            rusqlite::params![
+                file_id,
+                format!("s{}", n),
+                canon.as_ref().map(|c| c.display.as_str()),
+                canon.as_ref().map(|c| c.key.as_str()),
+                started,
+                ended,
+                format!("/src/{}.jsonl", n)
+            ],
         )
         .unwrap();
     }

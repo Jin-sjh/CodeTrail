@@ -2197,9 +2197,9 @@ mod project_access_tests {
         for (n, p) in [(1, "/p/a"), (2, "/p/b")] {
             conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', ?1, 'ok', 0)", [format!("/s/{}", n)]).unwrap();
             conn.execute(
-                "INSERT INTO sessions (file_id, source, source_session_id, project_path, started_at_ms, models, observed_session_ids,
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, started_at_ms, models, observed_session_ids,
                                        diagnostics, status_kind, schema_version, source_path)
-                 VALUES (last_insert_rowid(), 'claude_code', ?1, ?2, ?3, '[]', '[]', '[]', 'ok', 1, ?4)",
+                 VALUES (last_insert_rowid(), 'claude_code', ?1, ?2, ?2, ?3, '[]', '[]', '[]', 'ok', 1, ?4)",
                 rusqlite::params![format!("s{}", n), p, n * 100, format!("/s/{}", n)],
             )
             .unwrap();

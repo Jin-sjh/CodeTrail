@@ -43,8 +43,8 @@ pub fn build(name: &str) -> (TempDir, std::path::PathBuf) {
     conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'n1.jsonl', 'ok', 0)", []).unwrap();
     let fid = conn.last_insert_rowid();
     conn.execute(
-        "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
-         VALUES (?1, 'claude_code', 'n1', NULL, '[]', '[]', '[]', 'complete', 1, 'n1.jsonl')",
+        "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+         VALUES (?1, 'claude_code', 'n1', NULL, NULL, '[]', '[]', '[]', 'complete', 1, 'n1.jsonl')",
         [fid],
     )
     .unwrap();
