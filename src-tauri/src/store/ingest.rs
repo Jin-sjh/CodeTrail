@@ -1910,7 +1910,7 @@ mod tests {
             set_project_access(&mut conn, p, true, 111).unwrap();
         }
         // 没有会话的授权：来源已清理的项目
-        conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/orphan', 222)", []).unwrap();
+        conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/orphan', '/p/orphan', 222)", []).unwrap();
         let mut all = projects;
         all.push("/p/orphan".to_string());
         (root, all)
@@ -2003,7 +2003,7 @@ mod tests {
             if step == RebuildStep::GrantsRead {
                 let conn = Connection::open(&db).unwrap();
                 conn.execute("DELETE FROM project_access WHERE project_path = ?1", [&revoked]).unwrap();
-                conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/added-late', 9)", []).unwrap();
+                conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/added-late', '/p/added-late', 9)", []).unwrap();
             }
         };
         rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook).unwrap();
@@ -2074,20 +2074,24 @@ mod tests {
         rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook).unwrap();
         assert!(grant_rows(&dir.db()).is_empty());
         assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
-        assert_eq!(Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
     }
 
-    // 原库是第 2 版（没有授权表）：重建成功，没有授权，新库是第 3 版
+    // 原库是第 2 版（没有授权表）：重建成功，没有授权，新库是第 4 版
     #[test]
     fn rebuild_from_a_v2_database_succeeds_without_grants() {
         let dir = TempDir::new("rebuild_from_v2");
         copy_fixtures(&dir);
         let root = dir.0.join("projects");
         ingest_root(&dir.db(), &root, NOW);
-        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        {
+            let c = Connection::open(dir.db()).unwrap();
+            c.execute_batch(schema::DOWNGRADE_V4_TO_V3).unwrap();
+            c.execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        }
         rebuild(&dir.db(), &root, NOW + 1).unwrap();
         let conn = Connection::open(dir.db()).unwrap();
-        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
         assert!(grant_rows(&dir.db()).is_empty());
     }
 

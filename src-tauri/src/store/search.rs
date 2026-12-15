@@ -984,8 +984,8 @@ pub(crate) mod tests {
 
         // 3b. 授权查询层（N6）：临时库里授权全部项目，同样的查询并排比较耗时（只输出数字）
         conn.execute(
-            "INSERT OR IGNORE INTO project_access (project_path, granted_at_ms)
-             SELECT DISTINCT project_path, 0 FROM sessions WHERE project_path IS NOT NULL AND project_path <> ''",
+            "INSERT OR IGNORE INTO project_access (project_key, project_path, granted_at_ms)
+             SELECT DISTINCT project_path, project_path, 0 FROM sessions WHERE project_path IS NOT NULL AND project_path <> ''",
             [],
         )
         .unwrap();

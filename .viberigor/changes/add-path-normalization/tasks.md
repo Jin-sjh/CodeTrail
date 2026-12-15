@@ -28,7 +28,7 @@
 
 ## 2. 库版本 4：键、迁移与授权（CP2）
 
-- [ ] 2.1 新库的结构
+- [x] 2.1 新库的结构
   - Files: `src-tauri/src/store/schema.rs`（`DB_VERSION = 4`，`SCHEMA_V4`，视图 `session_projects`，表 `session_project_assignments`）
   - Steps:
     - 先写失败的测试：新建的库版本为 4；`sessions.project_key`、`file_touches.path_key`、`project_access.project_key/project_path` 存在；`session_projects` 视图存在；`session_project_assignments` 的主键正确。

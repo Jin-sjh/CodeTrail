@@ -872,7 +872,9 @@ mod tests {
     #[test]
     fn a_different_schema_version_is_refused_without_touching_the_database() {
         let dir = closed_db("ro_version");
-        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        let c = Connection::open(dir.db()).unwrap();
+        c.execute_batch(schema::DOWNGRADE_V4_TO_V3).unwrap();
+        c.execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
         let before = file_bytes(&dir.db());
         match open_readonly(&dir.db()) {
             Err(StoreError::UnsupportedVersion { found, supported }) => {
@@ -907,7 +909,7 @@ mod tests {
     fn the_connection_cannot_write() {
         let dir = closed_db("ro_no_write");
         let conn = open_readonly(&dir.db()).unwrap();
-        assert!(conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/y', 1)", []).is_err());
+        assert!(conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/y', '/p/y', 1)", []).is_err());
         assert!(conn.execute("DELETE FROM project_access", []).is_err());
         assert!(is_project_allowed(&conn, "/p/x").unwrap(), "授权不应被改动");
     }
