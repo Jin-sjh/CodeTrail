@@ -9,11 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
 // 授权层的查询参数和结果类型：MCP 只从这里拿，不直接引用 `search` 模块（那里有不带授权的查询）
 pub use super::search::{Page, SearchFilter, SearchHit, SearchOrder, SearchPage, UnitKinds};
+use super::path::canonical;
 use super::search::{list_in, search_in, Scope, AUTHORIZED_ONLY, MAX_PAGE};
 use super::schema::DB_VERSION;
 use super::StoreError;
@@ -26,13 +28,13 @@ pub struct AuthorizedProject {
     pub last_active_ms: Option<i64>,
 }
 
-/// 这个项目路径是否已授权。按原始字符串完全相等比较；空串、库里没有的项目都是 false。
+/// 这个项目路径是否已授权。先规范化，再按键比较（N5 设计 D6）：同一项目的任一写法结果相同；
+/// 空串、无法规范化、库里没有的项目都是 false。
 pub fn is_project_allowed(conn: &Connection, project_path: &str) -> Result<bool, StoreError> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project_access WHERE project_path = ?1 AND project_path <> '')",
-        [project_path],
-        |r| r.get(0),
-    )?)
+    let Some(c) = canonical(project_path) else {
+        return Ok(false);
+    };
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM project_access WHERE project_key = ?1)", [c.key], |r| r.get(0))?)
 }
 
 /// 只列已授权的项目（含没有会话的），不含任何未授权项目，也不透露它们的数量。
@@ -40,9 +42,10 @@ pub fn list_authorized_projects(conn: &Connection) -> Result<Vec<AuthorizedProje
     let mut stmt = conn.prepare(
         "SELECT a.project_path, coalesce(s.cnt, 0), s.last_ms
            FROM project_access a
-           LEFT JOIN (SELECT project_path, COUNT(*) AS cnt, MAX(coalesce(ended_at_ms, started_at_ms)) AS last_ms
-                        FROM sessions GROUP BY project_path) s ON s.project_path = a.project_path
-          WHERE a.project_path <> ''
+           LEFT JOIN (SELECT sp.project_key, COUNT(*) AS cnt, MAX(coalesce(x.ended_at_ms, x.started_at_ms)) AS last_ms
+                        FROM session_projects sp JOIN sessions x ON x.id = sp.session_id
+                       WHERE sp.project_key IS NOT NULL GROUP BY sp.project_key) s ON s.project_key = a.project_key
+          WHERE a.project_key <> ''
           ORDER BY s.last_ms IS NULL, s.last_ms DESC, a.project_path",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -202,7 +205,7 @@ pub fn read_session(
 ) -> Result<SessionRead, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let sql = format!(
-        "SELECT s.id, s.source, s.source_session_id, s.project_path, substr(s.title, 1, ?3), length(s.title),
+        "SELECT s.id, s.source, s.source_session_id, (SELECT sp.project_path FROM session_projects sp WHERE sp.session_id = s.id), substr(s.title, 1, ?3), length(s.title),
                 s.started_at_ms, s.ended_at_ms, s.source_path
            FROM sessions s
           WHERE s.source = ?1 AND s.source_session_id = ?2 AND (?4 IS NULL OR s.source_path = ?4)
@@ -352,11 +355,34 @@ pub(in crate::store) fn file_history_rows(
     include_failed: bool,
     page: Page,
 ) -> Result<FileHistoryPage, StoreError> {
+    touch_rows(conn, Some(project), file, modified_only, include_failed, page)
+}
+
+/// 文件在已授权项目里的触达，跨来源合并（设计 D5-2）：同一文件的两种写法得到同一批，未授权的不计。
+pub fn file_trail(conn: &Connection, file: &str, modified_only: bool, include_failed: bool, page: Page) -> Result<FileHistoryPage, StoreError> {
+    touch_rows(conn, None, file, modified_only, include_failed, page)
+}
+
+/// 文件的触达（一个动作一行）。`project` 为 `Some` 时只看这个项目的会话，为 `None` 时跨项目。
+/// 两种情况都经 `AUTHORIZED_ONLY`。文件与项目都按规范化后的键比较；无法规范化的值为 NULL，不匹配任何行。
+fn touch_rows(
+    conn: &Connection,
+    project: Option<&str>,
+    file: &str,
+    modified_only: bool,
+    include_failed: bool,
+    page: Page,
+) -> Result<FileHistoryPage, StoreError> {
+    let file_key = canonical(file).map(|c| c.key);
+    let (scope, limit_at) = match project {
+        Some(_) => ("AND s.id IN (SELECT session_id FROM session_projects WHERE project_key = ?2)", 3),
+        None => ("", 2),
+    };
     // 一个动作对同一路径可能有多条触达：EXISTS 保证一个动作只出一行，触达类型有写取写
     let sql = format!(
-        "SELECT s.source, s.source_session_id, s.project_path, s.source_path, a.source_line, t.idx, a.idx, a.tool_name,
+        "SELECT s.source, s.source_session_id, (SELECT sp.project_path FROM session_projects sp WHERE sp.session_id = s.id), s.source_path, a.source_line, t.idx, a.idx, a.tool_name,
                 (SELECT CASE WHEN MAX(f.access = 'write') = 1 THEN 'write' ELSE 'read' END
-                   FROM file_touches f WHERE f.action_id = a.id AND f.path = ?1),
+                   FROM file_touches f WHERE f.action_id = a.id AND f.path_key = ?1),
                 a.is_error,
                 coalesce(a.started_at_ms, t.started_at_ms) AS time
            FROM actions a
@@ -364,34 +390,26 @@ pub(in crate::store) fn file_history_rows(
            JOIN sessions s ON s.id = t.session_id
           WHERE a.is_canonical = 1
             AND {authorized}
-            AND s.project_path = ?2
-            AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path = ?1 {write})
+            {scope}
+            AND EXISTS (SELECT 1 FROM file_touches f WHERE f.action_id = a.id AND f.path_key = ?1 {write})
             {failed}
           ORDER BY time DESC NULLS LAST, s.source_path, a.source_line, t.idx, a.idx, a.id
-          LIMIT ?3 OFFSET ?4",
+          LIMIT ?{limit_at} OFFSET ?{offset_at}",
         authorized = AUTHORIZED_ONLY,
+        scope = scope,
         write = if modified_only { "AND f.access = 'write'" } else { "" },
         failed = if include_failed { "" } else { "AND coalesce(a.is_error, 0) = 0" },
+        limit_at = limit_at,
+        offset_at = limit_at + 1,
     );
     let limit = page.effective_limit();
-    let mut touches: Vec<FileTouch> = conn
-        .prepare(&sql)?
-        .query_map(rusqlite::params![file, project, i64::from(limit) + 1, i64::from(page.offset)], |r| {
-            Ok(FileTouch {
-                source: r.get(0)?,
-                session_id: r.get(1)?,
-                project_path: r.get(2)?,
-                source_path: r.get(3)?,
-                source_line: r.get(4)?,
-                turn_index: r.get(5)?,
-                action_index: r.get(6)?,
-                tool_name: r.get(7)?,
-                access: r.get(8)?,
-                is_error: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
-                time_ms: r.get(10)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
+    let mut args = vec![opt_text(file_key)];
+    if let Some(p) = project {
+        args.push(opt_text(canonical(p).map(|c| c.key)));
+    }
+    args.push(Value::Integer(i64::from(limit) + 1));
+    args.push(Value::Integer(i64::from(page.offset)));
+    let mut touches: Vec<FileTouch> = conn.prepare(&sql)?.query_map(rusqlite::params_from_iter(args), map_touch)?.collect::<Result<_, _>>()?;
     let next_offset = if touches.len() > limit as usize {
         touches.truncate(limit as usize);
         Some(page.offset + limit)
@@ -399,6 +417,95 @@ pub(in crate::store) fn file_history_rows(
         None
     };
     Ok(FileHistoryPage { touches, next_offset })
+}
+
+fn opt_text(v: Option<String>) -> Value {
+    v.map_or(Value::Null, Value::Text)
+}
+
+fn map_touch(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileTouch> {
+    Ok(FileTouch {
+        source: r.get(0)?,
+        session_id: r.get(1)?,
+        project_path: r.get(2)?,
+        source_path: r.get(3)?,
+        source_line: r.get(4)?,
+        turn_index: r.get(5)?,
+        action_index: r.get(6)?,
+        tool_name: r.get(7)?,
+        access: r.get(8)?,
+        is_error: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+        time_ms: r.get(10)?,
+    })
+}
+
+/// 一个会话在项目会话列表里的一行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectSession {
+    pub source: String,
+    pub session_id: String,
+    pub source_path: String,
+    pub project_path: Option<String>,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+}
+
+/// 项目会话的一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectSessionsPage {
+    pub sessions: Vec<ProjectSession>,
+    pub next_offset: Option<u32>,
+}
+
+/// 某项目下所有来源的会话，按开始时间从新到旧（设计 D5-1）。未授权的项目返回 `NotAuthorized`。
+pub fn project_sessions(conn: &Connection, project: &str, page: Page) -> Result<ProjectSessionsPage, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    if !is_project_allowed(&tx, project)? {
+        return Err(StoreError::NotAuthorized);
+    }
+    let key = canonical(project).map(|c| c.key);
+    let limit = page.effective_limit();
+    let sql = format!(
+        "SELECT s.source, s.source_session_id, s.source_path, sp.project_path, s.started_at_ms, s.ended_at_ms
+           FROM sessions s
+           JOIN session_projects sp ON sp.session_id = s.id
+          WHERE sp.project_key = ?1 AND {authorized}
+          ORDER BY s.started_at_ms DESC NULLS LAST, s.source_path, s.source_session_id
+          LIMIT ?2 OFFSET ?3",
+        authorized = AUTHORIZED_ONLY,
+    );
+    let mut sessions: Vec<ProjectSession> = tx
+        .prepare(&sql)?
+        .query_map(rusqlite::params![key, i64::from(limit) + 1, i64::from(page.offset)], |r| {
+            Ok(ProjectSession {
+                source: r.get(0)?,
+                session_id: r.get(1)?,
+                source_path: r.get(2)?,
+                project_path: r.get(3)?,
+                started_at_ms: r.get(4)?,
+                ended_at_ms: r.get(5)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let next_offset = if sessions.len() > limit as usize {
+        sessions.truncate(limit as usize);
+        Some(page.offset + limit)
+    } else {
+        None
+    };
+    Ok(ProjectSessionsPage { sessions, next_offset })
+}
+
+/// 某项目在时间段内的动作（半开区间 `[from_ms, to_ms)`），按时间从新到旧（设计 D5-3）。
+pub fn project_activity_between(conn: &Connection, project: &str, from_ms: i64, to_ms: i64, page: Page) -> Result<SearchPage, StoreError> {
+    let filter = SearchFilter {
+        project_path: Some(project.to_string()),
+        from_ms: Some(from_ms),
+        to_ms: Some(to_ms),
+        kinds: UnitKinds::Actions,
+        ..Default::default()
+    };
+    scoped(conn, &filter, |c| list_in(c, &filter, SearchOrder::Newest, page, Scope::Authorized))
 }
 
 /// 授权后的关键词检索（design D4）：只返回已授权项目的轮次和动作。参数、结果与 `store::search::search` 相同，
@@ -470,8 +577,8 @@ mod tests {
             conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'n.jsonl', 'ok', 0)", []).unwrap();
             let fid = conn.last_insert_rowid();
             conn.execute(
-                "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
-                 VALUES (?1, 'claude_code', 'sid-n', NULL, '[]', '[]', '[]', 'complete', 1, 'n.jsonl')",
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+                 VALUES (?1, 'claude_code', 'sid-n', NULL, NULL, '[]', '[]', '[]', 'complete', 1, 'n.jsonl')",
                 [fid],
             )
             .unwrap();
@@ -556,9 +663,15 @@ mod tests {
     }
 
     #[test]
-    fn file_history_matches_the_stored_path_exactly() {
+    fn file_history_matches_the_normalized_key_exactly() {
         let (_d, conn) = fh::fixture("fh_exact");
-        for file in ["SRC/A.RS", "src\\a.rs", "./src/a.rs", "src/a.rs ", ""] {
+        // 规范化后相同（斜杠方向、./）的写法命中同一文件；相对路径的尾部空白是名字的一部分
+        for file in ["src\\a.rs", "./src/a.rs"] {
+            let page = file_history(&conn, "/p/alpha", file, false, true, Page::first(5)).unwrap();
+            assert!(!page.touches.is_empty(), "{file:?} 规范化后与 src/a.rs 相同");
+        }
+        // 大小写不同、空串都不命中
+        for file in ["SRC/A.RS", "", "src/a.rs "] {
             let page = file_history(&conn, "/p/alpha", file, false, true, Page::first(5)).unwrap();
             assert!(page.touches.is_empty(), "{file:?} 应当没有命中");
         }
@@ -639,8 +752,8 @@ mod tests {
             conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'n1.jsonl', 'ok', 0)", []).unwrap();
             let fid = conn.last_insert_rowid();
             conn.execute(
-                "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
-                 VALUES (?1, 'claude_code', 'n1', NULL, '[]', '[]', '[]', 'complete', 1, 'n1.jsonl')",
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+                 VALUES (?1, 'claude_code', 'n1', NULL, NULL, '[]', '[]', '[]', 'complete', 1, 'n1.jsonl')",
                 [fid],
             )
             .unwrap();
@@ -758,7 +871,9 @@ mod tests {
         conn.execute("UPDATE turns SET user_text = ?1 WHERE user_text = '问题二'", [&long]).unwrap();
         conn.execute("UPDATE sessions SET title = ?1 WHERE source_session_id = 'a1'", [&"题".repeat(5000)]).unwrap();
         let t = conn.query_row("SELECT id FROM turns WHERE user_text = ?1", [&long], |r| r.get::<_, i64>(0)).unwrap();
-        crate::store::search::tests::add_action(&conn, t, 0, 100, Some(1), "Write", &long, &long, &["p/".repeat(1000).as_str()]);
+        // 路径以非分隔符结尾，规范化不改长度（2001 字符）
+        let long_path = format!("{}f", "p/".repeat(1000));
+        crate::store::search::tests::add_action(&conn, t, 0, 100, Some(1), "Write", &long, &long, &[long_path.as_str()]);
         let r = rs::read(&conn, "claude_code", "a1", None, 2, 1).unwrap();
         let turn = &r.turns[0];
         let u = turn.user_text.as_ref().unwrap();
@@ -766,7 +881,7 @@ mod tests {
         let a = &turn.actions[0];
         assert_eq!((a.input.text.chars().count(), a.input.chars), (1501, 20_000));
         assert_eq!((a.output.as_ref().unwrap().text.chars().count(), a.output.as_ref().unwrap().chars), (1501, 20_000));
-        assert_eq!((a.files[0].text.chars().count(), a.files[0].chars), (501, 2000));
+        assert_eq!((a.files[0].text.chars().count(), a.files[0].chars), (501, 2001));
         let title = r.session.title.as_ref().unwrap();
         assert_eq!((title.text.chars().count(), title.chars), (501, 5000));
         // 没超长的字段原样返回
@@ -872,7 +987,9 @@ mod tests {
     #[test]
     fn a_different_schema_version_is_refused_without_touching_the_database() {
         let dir = closed_db("ro_version");
-        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        let c = Connection::open(dir.db()).unwrap();
+        c.execute_batch(schema::DOWNGRADE_V4_TO_V3).unwrap();
+        c.execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
         let before = file_bytes(&dir.db());
         match open_readonly(&dir.db()) {
             Err(StoreError::UnsupportedVersion { found, supported }) => {
@@ -907,7 +1024,7 @@ mod tests {
     fn the_connection_cannot_write() {
         let dir = closed_db("ro_no_write");
         let conn = open_readonly(&dir.db()).unwrap();
-        assert!(conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/y', 1)", []).is_err());
+        assert!(conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/y', '/p/y', 1)", []).is_err());
         assert!(conn.execute("DELETE FROM project_access", []).is_err());
         assert!(is_project_allowed(&conn, "/p/x").unwrap(), "授权不应被改动");
     }
@@ -986,14 +1103,18 @@ mod tests {
         assert!(list_authorized_projects(&conn).unwrap().is_empty());
     }
 
-    // 完全相等：写法变体、空串、不存在的项目都不是已授权
+    // 按键比较（设计 D1，首尾空白只对 Windows 形式去掉）：斜杠方向、尾部分隔符、反斜杠规范化后是同一项目；
+    // 大小写不同、Unix 路径带首尾空白、空串、不存在的项目不是
     #[test]
-    fn allowed_means_exact_match_only() {
+    fn allowed_means_same_key_only() {
         let (_d, mut conn) = db("access_exact");
         add_session_row(&conn, 1, Some("/p/Alpha"), Some(1), Some(2));
         set_project_access(&mut conn, "/p/Alpha", true, 1).unwrap();
         assert!(is_project_allowed(&conn, "/p/Alpha").unwrap());
-        for variant in ["/p/alpha", "/p/Alpha/", " /p/Alpha", "/p/Alpha ", "\\p\\Alpha", "", "/p/none"] {
+        for variant in ["/p/Alpha/", "\\p\\Alpha"] {
+            assert!(is_project_allowed(&conn, variant).unwrap(), "{:?} 规范化后是同一项目", variant);
+        }
+        for variant in ["/p/alpha", "", "/p/none", " /p/Alpha", "/p/Alpha "] {
             assert!(!is_project_allowed(&conn, variant).unwrap(), "{:?}", variant);
         }
     }
@@ -1212,18 +1333,18 @@ mod tests {
         assert_eq!(offsets, vec![3, 6], "位置只按已授权的行数前进");
     }
 
-    // 「路径写法变体按未授权处理」
+    // 「路径写法变体」：分隔符、反斜杠的写法规范化后是同一项目；大小写不同、Unix 路径的首尾空白仍是另一项目
     #[test]
-    fn path_variants_of_an_authorized_project_are_unauthorized() {
+    fn path_variants_of_an_authorized_project_are_the_same_project_unless_case_differs() {
         let (_d, mut conn) = two_projects("access_variants");
         set_project_access(&mut conn, "/p/x", true, 1).unwrap();
-        for variant in ["/P/x", "/p/x/", " /p/x", "/p/x ", "\\p\\x", "/p//x"] {
+        for variant in ["/p/x/", "/p//x", "\\p\\x"] {
             let f = SearchFilter { project_path: Some(variant.into()), ..Default::default() };
-            assert!(
-                matches!(list(&conn, &f, SearchOrder::Newest, first_page()), Err(StoreError::NotAuthorized)),
-                "{:?}",
-                variant
-            );
+            assert!(list(&conn, &f, SearchOrder::Newest, first_page()).is_ok(), "{:?} 同一项目", variant);
+        }
+        for variant in ["/P/x", " /p/x", "/p/x "] {
+            let f = SearchFilter { project_path: Some(variant.into()), ..Default::default() };
+            assert!(matches!(list(&conn, &f, SearchOrder::Newest, first_page()), Err(StoreError::NotAuthorized)), "{variant:?} 是另一项目");
         }
     }
 
@@ -1283,5 +1404,159 @@ mod tests {
         conn.execute_batch("DROP TABLE project_access").unwrap();
         assert!(is_project_allowed(&conn, "/p/x").is_err());
         assert!(list_authorized_projects(&conn).is_err());
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::store::grants::set_project_access;
+    use crate::store::schema;
+    use crate::store::search::tests::{add_action, add_session, add_turn, sync};
+    use crate::store::test_util::{add_session_row, TempDir};
+
+    fn db(name: &str) -> (TempDir, Connection) {
+        let dir = TempDir::new(name);
+        let conn = schema::open(&dir.db()).unwrap();
+        (dir, conn)
+    }
+
+    /// 同一项目的两种写法（一个 Windows 写法，一个小写正斜杠），各有一个对同一文件的写入；
+    /// 另有一个未授权项目 `/p/other`，也写了同一文件的同名路径（另一种写法）。
+    fn two_spellings(conn: &mut Connection) {
+        let a = add_session(conn, "a.jsonl", "claude_code", "C:\\Work\\Demo");
+        let at = add_turn(conn, a, 0, 1, Some(1000), "qa", true);
+        add_action(conn, at, 0, 2, Some(1100), "Edit", "{}", "ok", &["C:\\Work\\Demo\\o1.txt"]);
+        let b = add_session(conn, "b.jsonl", "claude_code", "c:/work/demo");
+        let bt = add_turn(conn, b, 0, 1, Some(2000), "qb", true);
+        add_action(conn, bt, 0, 2, Some(2100), "Edit", "{}", "ok", &["c:/work/demo/o1.txt"]);
+        let g = add_session(conn, "g.jsonl", "claude_code", "/p/other");
+        let gt = add_turn(conn, g, 0, 1, Some(3000), "qg", true);
+        add_action(conn, gt, 0, 2, Some(3100), "Edit", "{}", "ok", &["C:\\Work\\Demo\\o1.txt"]);
+        sync(conn);
+    }
+
+    // 授权后，项目的任一写法都能查到两个会话的触达
+    #[test]
+    fn a_grant_under_one_spelling_covers_every_spelling_of_the_project() {
+        let (_d, mut conn) = db("keys_spelling");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        for spelling in ["C:\\Work\\Demo", "c:/work/demo", "C:/Work/Demo/"] {
+            assert!(is_project_allowed(&conn, spelling).unwrap(), "{spelling}");
+            for file in ["C:\\Work\\Demo\\o1.txt", "c:/work/demo/o1.txt"] {
+                let page = file_history(&conn, spelling, file, false, true, Page::first(20)).unwrap();
+                assert_eq!(page.touches.len(), 2, "项目写法 {spelling}，文件写法 {file}");
+            }
+        }
+    }
+
+    // 未授权的项目，经任一写法都看不到
+    #[test]
+    fn an_ungranted_project_is_invisible_under_every_spelling() {
+        let (_d, mut conn) = db("keys_ungranted");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        for spelling in ["/p/other", "/P/OTHER", "/p/other/"] {
+            assert!(!is_project_allowed(&conn, spelling).unwrap(), "{spelling}");
+            let r = file_history(&conn, spelling, "C:\\Work\\Demo\\o1.txt", false, true, Page::first(20));
+            assert!(matches!(r, Err(StoreError::NotAuthorized)), "{spelling}: {r:?}");
+        }
+    }
+
+    // 只列授权的项目，会话数按键合并（两种写法算一个项目）
+    #[test]
+    fn the_authorized_list_counts_sessions_by_key() {
+        let (_d, mut conn) = db("keys_list_count");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        let listed = list_authorized_projects(&conn).unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].session_count, 2, "两个会话都算在这个项目上");
+    }
+
+    // 结构化查询：项目过滤与文件过滤按键；未授权的项目过滤报 NotAuthorized，不带过滤时不出现其内容
+    #[test]
+    fn structured_queries_filter_by_key_and_hide_ungranted() {
+        let (_d, mut conn) = db("keys_list");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        let by = |p: &str| SearchFilter { project_path: Some(p.into()), ..Default::default() };
+        for spelling in ["C:\\Work\\Demo", "c:/work/demo"] {
+            let page = list(&conn, &by(spelling), SearchOrder::Oldest, Page::first(50)).unwrap();
+            assert!(!page.hits.is_empty(), "{spelling}");
+        }
+        assert!(matches!(list(&conn, &by("/p/other"), SearchOrder::Oldest, Page::first(50)), Err(StoreError::NotAuthorized)));
+        let all = list(&conn, &SearchFilter::default(), SearchOrder::Oldest, Page::first(50)).unwrap();
+        assert!(all.hits.iter().all(|h| h.project_path.as_deref() != Some("/p/other")), "{all:?}");
+        // 文件过滤按键：另一种写法也命中，未授权项目的同名文件不出现
+        let f = SearchFilter { file_path: Some("c:/work/demo/o1.txt".into()), ..Default::default() };
+        let page = list(&conn, &f, SearchOrder::Oldest, Page::first(50)).unwrap();
+        assert!(!page.hits.is_empty(), "文件过滤按键");
+        assert!(page.hits.iter().all(|h| h.project_path.as_deref() != Some("/p/other")), "{page:?}");
+    }
+
+    // 项目会话：跨来源（这里两种写法、同一项目）按开始时间从新到旧，不含别的项目；未授权报 NotAuthorized
+    #[test]
+    fn project_sessions_lists_every_spelling_newest_first() {
+        let (_d, mut conn) = db("keys_sessions");
+        add_session_row(&conn, 1, Some("C:\\Work\\Demo"), Some(100), Some(110));
+        add_session_row(&conn, 2, Some("c:/work/demo"), Some(300), Some(310));
+        add_session_row(&conn, 3, Some("/p/other"), Some(200), Some(210));
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        let page = project_sessions(&conn, "c:\\work\\demo", Page::first(20)).unwrap();
+        let ids: Vec<&str> = page.sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["s2", "s1"], "两种写法的会话都在，新的在前，/p/other 不在");
+        assert!(page.next_offset.is_none());
+        assert!(matches!(project_sessions(&conn, "/p/other", Page::first(20)), Err(StoreError::NotAuthorized)));
+    }
+
+    // 串联文件：跨项目，只含已授权项目的触达；两种写法同一批
+    #[test]
+    fn file_trail_is_across_projects_but_only_authorized() {
+        let (_d, mut conn) = db("keys_trail");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        for spelling in ["C:\\Work\\Demo\\o1.txt", "c:/work/demo/o1.txt"] {
+            let page = file_trail(&conn, spelling, false, true, Page::first(20)).unwrap();
+            assert_eq!(page.touches.len(), 2, "只有授权项目的两条：{spelling}");
+        }
+        // 授权 /p/other 之后，同一文件多一条（它的会话也在）
+        set_project_access(&mut conn, "/p/other", true, 2).unwrap();
+        assert_eq!(file_trail(&conn, "C:/Work/Demo/o1.txt", false, true, Page::first(20)).unwrap().touches.len(), 3);
+    }
+
+    // 时间段内的项目活动：只含时间范围内的动作（半开区间）；别的项目和未授权的不计
+    #[test]
+    fn project_activity_between_is_bounded_by_time_and_project() {
+        let (_d, mut conn) = db("keys_activity");
+        two_spellings(&mut conn);
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        // 动作时间：Demo 1100、2100；/p/other 3100
+        let page = project_activity_between(&conn, "c:/work/demo", 1000, 2500, Page::first(20)).unwrap();
+        assert_eq!(page.hits.len(), 2, "{page:?}");
+        assert!(page.hits.iter().all(|h| h.project_path.as_deref() != Some("/p/other")));
+        let narrow = project_activity_between(&conn, "C:/Work/Demo", 1000, 2000, Page::first(20)).unwrap();
+        assert_eq!(narrow.hits.len(), 1, "半开区间：2000 不含");
+        assert!(matches!(project_activity_between(&conn, "/p/other", 0, 9999, Page::first(20)), Err(StoreError::NotAuthorized)));
+    }
+
+    // 安全审查 N5：会话的解析路径属于未授权项目，手动指定到已授权项目后，输出的项目路径是已授权的那个，
+    // 不把原来的未授权路径带出来
+    #[test]
+    fn a_reassigned_session_does_not_leak_its_parsed_project() {
+        let (_d, mut conn) = db("keys_leak");
+        add_session(&conn, "a.jsonl", "claude_code", "/clients/secret");
+        let sid = "sid-a.jsonl";
+        let at = add_turn(&conn, conn.query_row("SELECT id FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0, 1, Some(1000), "q", true);
+        add_action(&conn, at, 0, 2, Some(1100), "Edit", "{}", "ok", &["/p/alpha/x.txt"]);
+        sync(&mut conn);
+        crate::store::assign::assign_session_project(&conn, "claude_code", sid, "a.jsonl", "/p/alpha", 1).unwrap();
+        set_project_access(&mut conn, "/p/alpha", true, 1).unwrap();
+        let page = file_history(&conn, "/p/alpha", "/p/alpha/x.txt", false, true, Page::first(20)).unwrap();
+        assert_eq!(page.touches.len(), 1);
+        assert_eq!(page.touches[0].project_path.as_deref(), Some("/p/alpha"), "不输出解析时的未授权路径");
+        let read = read_session(&conn, "claude_code", sid, None, 0, 5, ReadCaps { field_chars: 1500, short_chars: 500, max_actions: 8 }).unwrap();
+        assert_eq!(read.session.project_path.as_deref(), Some("/p/alpha"));
     }
 }

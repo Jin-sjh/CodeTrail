@@ -2096,6 +2096,26 @@ fn set_project_mcp_access_core(
     with_trace_db(db, swap_lock, |conn| store::grants::set_project_access(conn, project_path, allowed, now_ms))
 }
 
+/// 手动指定一个会话的项目（设计 D4）。`project_path` 为空表示清除指定。
+/// 与其他管理命令一样：先取换库锁，再恢复被中断的重建、打开库。
+fn assign_session_project_core(
+    db: &Path,
+    swap_lock: &std::sync::Mutex<()>,
+    source: &str,
+    session_id: &str,
+    source_path: &str,
+    project_path: &str,
+    now_ms: i64,
+) -> Result<(), String> {
+    with_trace_db(db, swap_lock, |conn| {
+        if project_path.trim().is_empty() {
+            store::assign::clear_session_project(conn, source, session_id, source_path)
+        } else {
+            store::assign::assign_session_project(conn, source, session_id, source_path, project_path, now_ms)
+        }
+    })
+}
+
 /// 列出库里的项目和各自的授权状态。
 #[tauri::command]
 async fn list_trace_projects(
@@ -2124,6 +2144,25 @@ async fn set_project_mcp_access(
     })
     .await
     .map_err(|e| format!("设置授权时出错: {}", e))?
+}
+
+/// 把一个会话指定到项目，或清除指定（目标为空）。采集进行时也可以，只与重建换库的一小段互斥。
+#[tauri::command]
+async fn assign_session_project(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, store::IngestState>,
+    source: String,
+    session_id: String,
+    source_path: String,
+    project_path: String,
+) -> Result<(), String> {
+    let db = trace_db_path(&app)?;
+    let inner = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        assign_session_project_core(&db, inner.swap_lock(), &source, &session_id, &source_path, &project_path, store::now_ms())
+    })
+    .await
+    .map_err(|e| format!("指定项目时出错: {}", e))?
 }
 
 /// 启动时的后台采集（D10）：在这里同步占用标记，窗口出现时状态已经是“正在采集”。
@@ -2178,6 +2217,7 @@ fn main() {
             get_ingest_status,
             list_trace_projects,
             set_project_mcp_access,
+            assign_session_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -2197,9 +2237,9 @@ mod project_access_tests {
         for (n, p) in [(1, "/p/a"), (2, "/p/b")] {
             conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', ?1, 'ok', 0)", [format!("/s/{}", n)]).unwrap();
             conn.execute(
-                "INSERT INTO sessions (file_id, source, source_session_id, project_path, started_at_ms, models, observed_session_ids,
+                "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, started_at_ms, models, observed_session_ids,
                                        diagnostics, status_kind, schema_version, source_path)
-                 VALUES (last_insert_rowid(), 'claude_code', ?1, ?2, ?3, '[]', '[]', '[]', 'ok', 1, ?4)",
+                 VALUES (last_insert_rowid(), 'claude_code', ?1, ?2, ?2, ?3, '[]', '[]', '[]', 'ok', 1, ?4)",
                 rusqlite::params![format!("s{}", n), p, n * 100, format!("/s/{}", n)],
             )
             .unwrap();
@@ -2321,5 +2361,74 @@ mod project_access_tests {
         for cmd in ["list_trace_projects", "set_project_mcp_access"] {
             assert!(handler.contains(cmd), "{} 未在 generate_handler! 注册", cmd);
         }
+    }
+}
+
+#[cfg(test)]
+mod assignment_command_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// 一个库，里面有一个会话 `s1`（源文件 `/s/1`，解析器的项目是 `/p/a`）。返回（目录，库文件）。
+    fn one_session(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("codetrail_asg_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join(store::DB_FILE_NAME);
+        let conn = store::schema::open(&db).unwrap();
+        conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', '/s/1', 'ok', 0)", []).unwrap();
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, started_at_ms, models, observed_session_ids,
+                                   diagnostics, status_kind, schema_version, source_path)
+             VALUES (?1, 'claude_code', 's1', '/p/a', '/p/a', 100, '[]', '[]', '[]', 'ok', 1, '/s/1')",
+            [fid],
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    fn view_key(db: &Path) -> Option<String> {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row("SELECT project_key FROM session_projects WHERE source_session_id = 's1'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    // 指定改变视图；无法规范化的目标报错且视图不变；空目标清除指定，回到解析器的项目
+    #[test]
+    fn the_command_assigns_clears_and_refuses_unusable_targets() {
+        let (dir, db) = one_session("asg_cmd");
+        let lock = Mutex::new(());
+        assign_session_project_core(&db, &lock, "claude_code", "s1", "/s/1", "/p/Target", 5).unwrap();
+        assert_eq!(view_key(&db).as_deref(), Some("/p/Target"));
+        assert!(assign_session_project_core(&db, &lock, "claude_code", "s1", "/s/1", ".", 6).is_err());
+        assert_eq!(view_key(&db).as_deref(), Some("/p/Target"), "报错时不改动");
+        assign_session_project_core(&db, &lock, "claude_code", "s1", "/s/1", "  ", 7).unwrap();
+        assert_eq!(view_key(&db).as_deref(), Some("/p/a"), "空目标清除指定");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 「重建换库期间指定」：换库锁被占着时命令等待，放锁后才执行
+    #[test]
+    fn assigning_waits_for_the_swap_lock() {
+        let (dir, db) = one_session("asg_lock");
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let (db2, l2) = (db.clone(), lock.clone());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d2 = done.clone();
+        let t = std::thread::spawn(move || {
+            let r = assign_session_project_core(&db2, &l2, "claude_code", "s1", "/s/1", "/p/Target", 1);
+            d2.store(true, std::sync::atomic::Ordering::SeqCst);
+            r
+        });
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst), "锁被占着，命令不应执行");
+        assert_eq!(view_key(&db).as_deref(), Some("/p/a"), "还没改动");
+        drop(held);
+        t.join().unwrap().unwrap();
+        assert_eq!(view_key(&db).as_deref(), Some("/p/Target"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

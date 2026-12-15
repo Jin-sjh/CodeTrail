@@ -109,6 +109,7 @@ CodeBuddy CN/automations.db ─┼──> 返回 serde 结构体                
 | `rebuild_trace_store` | 无 | `IngestReport`；失败时返回错误，原库不变 | Settings |
 | `list_trace_projects` | 无 | `TraceProject[]`（项目路径、会话数、最近活动、是否允许 MCP 查询） | 无（N8 使用） |
 | `set_project_mcp_access` | `project_path`、`allowed` | 无；不认识的项目、空路径返回中文错误；采集进行时可设置，只与重建换库的一小段互斥 | 无（N8 使用） |
+| `assign_session_project` | `source`、`session_id`、`source_path`、`project_path`（空表示清除） | 无；无法规范化的目标返回中文错误；与重建换库互斥 | 无 |
 
 参数对象用 camelCase，Tauri 自动对应 Rust 的 snake_case 参数名（如 `conversationId` → `conversation_id`）。这是现有调用的写法，`frontend.md` 也有要求。
 
