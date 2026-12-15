@@ -75,7 +75,7 @@ fn list_projects_pages_through_everything_without_repeats() {
     {
         let conn = fixture::writable(&db);
         for i in 0..25 {
-            conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [format!("/p/extra{i:02}")]).unwrap();
+            conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, 1)", [format!("/p/extra{i:02}")]).unwrap();
         }
     }
     let mut seen = Vec::new();
@@ -277,7 +277,7 @@ fn list_projects_with_very_long_paths_stays_within_the_budget_and_pages_to_the_e
     {
         let conn = fixture::writable(&db);
         for i in 0..30 {
-            conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [format!("/p/long{i:02}{}", "p".repeat(600))]).unwrap();
+            conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, 1)", [format!("/p/long{i:02}{}", "p".repeat(600))]).unwrap();
         }
     }
     let mut count = 0;

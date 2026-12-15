@@ -42,7 +42,7 @@ pub fn set_project_access(conn: &mut Connection, project_path: &str, allowed: bo
             return Err(StoreError::UnknownProject);
         }
         tx.execute(
-            "INSERT OR IGNORE INTO project_access (project_path, granted_at_ms) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, ?2)",
             rusqlite::params![project_path, now_ms],
         )?;
     } else {
@@ -82,7 +82,7 @@ pub fn read_grants(conn: &Connection) -> Result<Vec<Grant>, StoreError> {
 
 /// 把授权记录写进库（重建时写进新库）。
 pub fn write_grants(tx: &Transaction, grants: &[Grant]) -> Result<(), StoreError> {
-    let mut stmt = tx.prepare("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, ?2)")?;
+    let mut stmt = tx.prepare("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, ?2)")?;
     for g in grants {
         stmt.execute(rusqlite::params![g.project_path, g.granted_at_ms])?;
     }

@@ -52,7 +52,7 @@ pub fn build(name: &str) -> (TempDir, std::path::PathBuf) {
     add_turn(&conn, n1, 0, 1, Some(DAY + 6 * HOUR), "无项目 needle", true);
     sync(&mut conn);
     set_project_access(&mut conn, ALPHA, true, 1).unwrap();
-    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [EMPTY]).unwrap();
+    conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, 1)", [EMPTY]).unwrap();
     drop(conn);
     (dir, db)
 }
@@ -93,7 +93,7 @@ pub fn add_big(db: &std::path::Path) {
         add_turn(&conn, d, 0, 1, Some(DAY), text, true);
     }
     sync(&mut conn);
-    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [BIG]).unwrap();
+    conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, 1)", [BIG]).unwrap();
 }
 
 /// 边界会话（都在已授权项目里）：f1 有一个动作触达 20 个各 600 字符的文件；g1 的轮次序号不连续（0、5、9、10、11），
@@ -124,7 +124,7 @@ pub fn add_edge(db: &std::path::Path) {
         conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t, "y".repeat(1400)]).unwrap();
     }
     sync(&mut conn);
-    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [&long]).unwrap();
+    conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, 1)", [&long]).unwrap();
 }
 
 /// 超长的工具名、会话标识、项目路径、来源文件路径（评审发现这几个字段原来没有截断）。
@@ -146,5 +146,5 @@ pub fn add_huge(db: &std::path::Path) {
         conn.execute("UPDATE turns SET assistant_text = ?2 WHERE id = ?1", rusqlite::params![t, "y".repeat(1400)]).unwrap();
     }
     sync(&mut conn);
-    conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES (?1, 1)", [&project]).unwrap();
+    conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?1, 1)", [&project]).unwrap();
 }
