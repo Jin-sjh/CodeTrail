@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub mod access;
+pub mod assign;
 pub mod grants;
 pub mod ingest;
 pub mod mask;
