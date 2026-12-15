@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::mask::mask_session;
+use super::path::canonical;
 use super::{schema, IngestReport, StoreError, MASK_VERSION};
 use crate::trace::claude_code::{
     discover_session_files_with_errors, parse_session_file, SessionFile, PARSER_NAME, PARSER_VERSION,
@@ -77,13 +78,6 @@ pub(crate) fn rebuild_inner(
     swap_lock: &Mutex<()>,
     hook: &dyn Fn(RebuildStep),
 ) -> Result<IngestReport, StoreError> {
-    recover_swap(db_path)?;
-    if db_path.exists() {
-        let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > schema::DB_VERSION {
-            return Err(StoreError::NewerVersion { found: version, supported: schema::DB_VERSION });
-        }
-    }
     let tmp = with_suffix(db_path, ".rebuild");
     let bak = with_suffix(db_path, ".bak");
     remove_db_files(&tmp);
@@ -102,6 +96,16 @@ pub(crate) fn rebuild_inner(
     }
     // 从这里到换库完成、对账结束，不让管理授权的命令插进来
     let _swap = swap_lock.lock().unwrap_or_else(|e| e.into_inner());
+    // 恢复被中断的换库也必须在锁内：锁外恢复会与另一个恢复、或与管理命令的读写交错（安全审查 N5）
+    recover_swap(db_path)?;
+    // 版本检查放在恢复之后：恢复回来的库才是要换下的那个
+    if db_path.exists() {
+        let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > schema::DB_VERSION {
+            remove_db_files(&tmp);
+            return Err(StoreError::NewerVersion { found: version, supported: schema::DB_VERSION });
+        }
+    }
     // 把临时库的 WAL 并回主文件并改回普通日志模式，换入时只需移动一个文件
     let fold = (|| -> Result<(), StoreError> {
         // 授权是用户设置的，不能从来源文件重新得到：先把原库的授权带进新库；读不出或写不进，整次失败
@@ -110,6 +114,11 @@ pub(crate) fn rebuild_inner(
         hook(RebuildStep::GrantsRead);
         write_grants_to(&tmp, &grants)
             .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：授权带不进新库: {}", e)))?;
+        // 手动指定同样先读出、再写进新库（设计 D4）；第 3 版没有这张表，没有指定
+        let assignments = read_assignments_from(db_path)
+            .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：读不出原库里的手动指定: {}", e)))?;
+        write_assignments_to(&tmp, &assignments)
+            .map_err(|e| StoreError::Io(format!("重建失败，原来的库没有改动：手动指定带不进新库: {}", e)))?;
         let conn = Connection::open(&tmp)?;
         let _: String = conn.pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))?;
         Ok(())
@@ -158,7 +167,48 @@ fn read_grants_from(db_path: &Path) -> Result<Vec<super::grants::Grant>, StoreEr
     if !exists {
         return Ok(Vec::new());
     }
-    super::grants::read_grants(&conn)
+    // 第 3 版的授权表没有键列：按显示路径读出，键的算法与迁移相同
+    let has_key: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_access') WHERE name = 'project_key')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_key {
+        super::grants::read_grants(&conn)
+    } else {
+        super::grants::read_grants_v3(&conn)
+    }
+}
+
+/// 读出一个库里的手动指定；库不存在或没有这张表（第 3 版）时没有指定。
+fn read_assignments_from(db_path: &Path) -> Result<Vec<super::assign::Assignment>, StoreError> {
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'session_project_assignments')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    super::assign::read_assignments(&conn)
+}
+
+/// 把手动指定写进新库并核对行数。
+fn write_assignments_to(tmp: &Path, list: &[super::assign::Assignment]) -> Result<(), StoreError> {
+    let mut conn = Connection::open(tmp)?;
+    let tx = conn.transaction()?;
+    super::assign::write_assignments(&tx, list)?;
+    tx.commit()?;
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_project_assignments", [], |r| r.get(0))?;
+    if usize::try_from(n).ok() != Some(list.len()) {
+        return Err(StoreError::Io(format!("手动指定写入新库后行数对不上（应有 {} 条，实际 {} 条）", list.len(), n)));
+    }
+    Ok(())
 }
 
 /// 把授权写进新库并核对行数；任何一步失败都返回错误，由调用方放弃这次重建。
@@ -197,10 +247,11 @@ fn reconcile_grants_inner(db_path: &Path, bak: &Path) -> Result<(), StoreError> 
     let tx = conn.transaction().map_err(|e| fail(e.into()))?;
     match read_grants_from(bak) {
         Ok(kept) => {
-            let keep: HashSet<&str> = kept.iter().map(|g| g.project_path.as_str()).collect();
+            // 对账只比键（设计 D6）：显示路径在两次之间可能变化，不能作为判断依据
+            let keep: HashSet<&str> = kept.iter().map(|g| g.project_key.as_str()).collect();
             let now = super::grants::read_grants(&tx).map_err(fail)?;
-            for g in now.iter().filter(|g| !keep.contains(g.project_path.as_str())) {
-                tx.execute("DELETE FROM project_access WHERE project_path = ?1", [&g.project_path]).map_err(|e| fail(e.into()))?;
+            for g in now.iter().filter(|g| !keep.contains(g.project_key.as_str())) {
+                tx.execute("DELETE FROM project_access WHERE project_key = ?1", [&g.project_key]).map_err(|e| fail(e.into()))?;
             }
         }
         // 备份读不出来：宁可全部关闭，也不保留可能已被撤销的授权
@@ -540,12 +591,14 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
         ParseStatus::MetadataOnly { reason } => ("metadata_only", Some(reason.as_str())),
     };
     let parent = s.parent.as_ref();
+    // 项目路径写入规范形式和键（N5 设计 D8）；空白路径视为没有项目
+    let project = s.project_path.as_deref().and_then(canonical);
     tx.execute(
         "INSERT INTO sessions (file_id, source, source_session_id,
             parent_session_id, parent_tool_call_id, parent_agent_id, parent_agent_type,
             project_path, git_branch, title, started_at_ms, ended_at_ms,
-            models, observed_session_ids, diagnostics, status_kind, status_reason, schema_version, source_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            models, observed_session_ids, diagnostics, status_kind, status_reason, schema_version, source_path, project_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             file_id,
             source,
@@ -554,7 +607,7 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
             parent.and_then(|p| p.tool_call_id.as_ref()),
             parent.and_then(|p| p.agent_id.as_ref()),
             parent.and_then(|p| p.agent_type.as_ref()),
-            s.project_path,
+            project.as_ref().map(|c| c.display.as_str()),
             s.git_branch,
             s.title,
             s.started_at_ms,
@@ -566,6 +619,7 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
             status_reason,
             s.schema_version,
             s.source_ref.path,
+            project.as_ref().map(|c| c.key.as_str()),
         ],
     )?;
     let session_id = tx.last_insert_rowid();
@@ -582,7 +636,7 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
     )?;
     let mut touch_stmt =
-        tx.prepare_cached("INSERT INTO file_touches (action_id, idx, path, access) VALUES (?1, ?2, ?3, ?4)")?;
+        tx.prepare_cached("INSERT INTO file_touches (action_id, idx, path, path_key, access) VALUES (?1, ?2, ?3, ?4, ?5)")?;
     for turn in &s.turns {
         turn_stmt.execute(params![
             session_id,
@@ -624,7 +678,12 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
             let action_id = tx.last_insert_rowid();
             counts.actions += 1;
             for (fi, t) in a.file_touches.iter().enumerate() {
-                touch_stmt.execute(params![action_id, fi as i64, t.path, enum_str(&t.access)])?;
+                // 无效路径（规范化为空）保留原值，键为空
+                let (path, key) = match canonical(&t.path) {
+                    Some(c) => (c.display, Some(c.key)),
+                    None => (t.path.clone(), None),
+                };
+                touch_stmt.execute(params![action_id, fi as i64, path, key, enum_str(&t.access)])?;
                 counts.file_touches += 1;
             }
         }
@@ -787,6 +846,22 @@ pub(crate) mod read_back {
 
 #[cfg(test)]
 mod tests {
+
+    /// 解析器的输出按“写入时的规则”改成库里的样子：项目路径与触达路径取规范形式（N5 设计 D8）。
+    /// 圆整比较时，库里读回的会话应等于它。
+    fn as_stored(mut s: TraceSession) -> TraceSession {
+        s.project_path = s.project_path.as_deref().and_then(crate::store::path::canonical).map(|c| c.display);
+        for turn in s.turns.iter_mut() {
+            for action in turn.actions.iter_mut() {
+                for ft in action.file_touches.iter_mut() {
+                    if let Some(c) = crate::store::path::canonical(&ft.path) {
+                        ft.path = c.display;
+                    }
+                }
+            }
+        }
+        s
+    }
     use std::path::{Path, PathBuf};
 
     use rusqlite::Connection;
@@ -853,7 +928,7 @@ mod tests {
         }
         for s in &sessions {
             let back = session_by_path(&conn, &s.source_ref.path).expect("读回会话");
-            assert_eq!(&back, s, "{}", s.source_ref.path);
+            assert_eq!(back, as_stored(s.clone()), "{}", s.source_ref.path);
         }
         // 确认 fixture 覆盖了要比较的字段：父链接、降级、文件触达、复制来的轮次
         assert!(sessions.iter().any(|s| s.parent.is_some()));
@@ -1608,7 +1683,7 @@ mod tests {
         for f in [&files[0], &files[2]] {
             let parsed = parse_session_file(&f.path, &f.kind).unwrap();
             let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
-            assert_eq!(back, parsed);
+            assert_eq!(back, as_stored(parsed));
         }
         // 读不了的记下原因，没有会话
         let (status, error, _) = file_row(&dir.db(), &unreadable);
@@ -1793,7 +1868,7 @@ mod tests {
         assert_eq!((r.error.as_deref(), r.files_processed), (None, 1));
         let mut conn = schema::open(&dir.db()).unwrap();
         // 虚构会话没有项目路径：给它一个，再授权
-        conn.execute("UPDATE sessions SET project_path = '/work/demo'", []).unwrap();
+        conn.execute("UPDATE sessions SET project_path = '/work/demo', project_key = '/work/demo'", []).unwrap();
         // 授权之前什么都查不到（对照在下面）
         let first = Page::first(MAX_PAGE);
         assert!(access::list(&conn, &SearchFilter::default(), SearchOrder::Newest, first).unwrap().hits.is_empty());
@@ -1821,7 +1896,7 @@ mod tests {
         for f in &files {
             let parsed = parse_session_file(&f.path, &f.kind).unwrap();
             let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
-            assert_eq!(back, parsed);
+            assert_eq!(back, as_stored(parsed));
         }
     }
 
@@ -1910,7 +1985,7 @@ mod tests {
             set_project_access(&mut conn, p, true, 111).unwrap();
         }
         // 没有会话的授权：来源已清理的项目
-        conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/orphan', 222)", []).unwrap();
+        conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/orphan', '/p/orphan', 222)", []).unwrap();
         let mut all = projects;
         all.push("/p/orphan".to_string());
         (root, all)
@@ -2003,7 +2078,7 @@ mod tests {
             if step == RebuildStep::GrantsRead {
                 let conn = Connection::open(&db).unwrap();
                 conn.execute("DELETE FROM project_access WHERE project_path = ?1", [&revoked]).unwrap();
-                conn.execute("INSERT INTO project_access (project_path, granted_at_ms) VALUES ('/p/added-late', 9)", []).unwrap();
+                conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/added-late', '/p/added-late', 9)", []).unwrap();
             }
         };
         rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook).unwrap();
@@ -2074,20 +2149,24 @@ mod tests {
         rebuild_inner(&dir.db(), &root, NOW + 1, &no_lock(), &hook).unwrap();
         assert!(grant_rows(&dir.db()).is_empty());
         assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
-        assert_eq!(Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(Connection::open(dir.db()).unwrap().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
     }
 
-    // 原库是第 2 版（没有授权表）：重建成功，没有授权，新库是第 3 版
+    // 原库是第 2 版（没有授权表）：重建成功，没有授权，新库是第 4 版
     #[test]
     fn rebuild_from_a_v2_database_succeeds_without_grants() {
         let dir = TempDir::new("rebuild_from_v2");
         copy_fixtures(&dir);
         let root = dir.0.join("projects");
         ingest_root(&dir.db(), &root, NOW);
-        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        {
+            let c = Connection::open(dir.db()).unwrap();
+            c.execute_batch(schema::DOWNGRADE_V4_TO_V3).unwrap();
+            c.execute_batch(schema::DOWNGRADE_V3_TO_V2).unwrap();
+        }
         rebuild(&dir.db(), &root, NOW + 1).unwrap();
         let conn = Connection::open(dir.db()).unwrap();
-        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
         assert!(grant_rows(&dir.db()).is_empty());
     }
 
@@ -2486,5 +2565,213 @@ mod tests {
         assert!(!is_copy(None, "a"));
         assert!(!is_copy(Some("a"), "a"));
         assert!(is_copy(Some("b"), "a"));
+    }
+}
+
+#[cfg(test)]
+mod canonical_write_tests {
+    use super::*;
+    use crate::store::test_util::TempDir;
+    use crate::trace::claude_code::{SessionFile, SessionKind};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// 复制 `sess-orig.jsonl`，把所有 `cwd` 和一处文件路径换成另一种写法（虚构）。
+    fn respelled(dir: &TempDir, name: &str, cwd_json: &str, file_json: &str) -> SessionFile {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_code/store/sess-orig.jsonl");
+        let text = std::fs::read_to_string(src).unwrap();
+        let text = text.replace("\"cwd\":\"/work/demo\"", &format!("\"cwd\":\"{cwd_json}\""));
+        let text = text.replace("\"file_path\":\"/work/demo/o1.txt\"", &format!("\"file_path\":\"{file_json}\""));
+        let path = dir.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        SessionFile { path, kind: SessionKind::Main }
+    }
+
+    #[test]
+    fn two_spellings_of_a_project_are_stored_with_one_key() {
+        let dir = TempDir::new("canon_write");
+        // JSON 里的反斜杠要转义：文本里写 `C:\\Work\\Demo`
+        let a = respelled(&dir, "a.jsonl", "C:\\\\Work\\\\Demo", "C:\\\\Work\\\\Demo\\\\o1.txt");
+        let b = respelled(&dir, "b.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        let db = dir.db();
+        let report = ingest_files(&db, &[a, b], NOW);
+        assert_eq!((report.error.as_deref(), report.files_failed), (None, 0), "{report:?}");
+
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn.prepare("SELECT project_path, project_key FROM sessions ORDER BY project_path").unwrap();
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("C:/Work/Demo".to_string(), "c:/work/demo".to_string()),
+                ("C:/work/demo".to_string(), "c:/work/demo".to_string()),
+            ],
+            "显示路径是各自的规范形式，键相同"
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_a_touched_file_get_the_same_path_key() {
+        let dir = TempDir::new("canon_write_touch");
+        let a = respelled(&dir, "a.jsonl", "C:\\\\Work\\\\Demo", "C:\\\\Work\\\\Demo\\\\o1.txt");
+        let b = respelled(&dir, "b.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        let db = dir.db();
+        ingest_files(&db, &[a, b], NOW);
+
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn.prepare("SELECT path, path_key FROM file_touches WHERE path LIKE '%o1.txt' ORDER BY path").unwrap();
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(rows.len() >= 2, "两个会话各自触达了 o1.txt: {rows:?}");
+        for (path, key) in &rows {
+            assert_eq!(key.as_deref(), Some("c:/work/demo/o1.txt"), "{path}");
+        }
+        let paths: std::collections::BTreeSet<&str> = rows.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains("C:/Work/Demo/o1.txt") && paths.contains("C:/work/demo/o1.txt"), "{paths:?}");
+    }
+}
+
+#[cfg(test)]
+mod key_rebuild_tests {
+    use super::*;
+    use crate::store::grants::set_project_access;
+    use crate::store::test_util::TempDir;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// 把 `sess-orig.jsonl` 的 cwd 与一处文件路径换成另一种写法（虚构数据）。
+    fn write_spelled(root: &Path, name: &str, cwd: &str, file: &str) {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_code/store/sess-orig.jsonl");
+        let text = std::fs::read_to_string(src).unwrap();
+        let text = text.replace("\"cwd\":\"/work/demo\"", &format!("\"cwd\":\"{cwd}\""));
+        let text = text.replace("\"file_path\":\"/work/demo/o1.txt\"", &format!("\"file_path\":\"{file}\""));
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    /// 两种写法的同一项目加一个别的项目；授权只给前者。
+    fn setup(dir: &TempDir) -> std::path::PathBuf {
+        let root = dir.0.join("projects");
+        write_spelled(&root, "a.jsonl", "C:\\\\Work\\\\Demo", "C:\\\\Work\\\\Demo\\\\o1.txt");
+        write_spelled(&root, "b.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        write_spelled(&root, "p.jsonl", "/p/other", "/p/other/o1.txt");
+        assert_eq!(ingest_root(&dir.db(), &root, NOW).error, None);
+        let mut conn = schema::open(&dir.db()).unwrap();
+        set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+        root
+    }
+
+    fn grant_keys(db: &Path) -> Vec<String> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn.prepare("SELECT project_key FROM project_access ORDER BY 1").unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    // 重建前后已授权的键集合相同（不论会话用哪种写法）
+    #[test]
+    fn authorized_keys_are_identical_before_and_after_a_rebuild() {
+        let dir = TempDir::new("keys_rebuild");
+        let root = setup(&dir);
+        let before = grant_keys(&dir.db());
+        assert_eq!(before, vec!["c:/work/demo".to_string()]);
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_keys(&dir.db()), before);
+    }
+
+    // 源文件换了写法，显示路径变了、键没变：授权保留，并且经新写法仍然已授权
+    #[test]
+    fn a_changed_display_spelling_does_not_drop_the_grant() {
+        let dir = TempDir::new("keys_display");
+        let root = setup(&dir);
+        write_spelled(&root, "a.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_keys(&dir.db()), vec!["c:/work/demo".to_string()]);
+        let conn = Connection::open(dir.db()).unwrap();
+        assert!(crate::store::access::is_project_allowed(&conn, "C:\\Work\\Demo").unwrap());
+    }
+
+    // 重建保留手动指定，键按新规则重算（设计 D4）
+    #[test]
+    fn rebuild_keeps_manual_assignments_with_recomputed_keys() {
+        let dir = TempDir::new("assign_rebuild");
+        let root = setup(&dir);
+        let (source, sid, spath) = {
+            let conn = schema::open(&dir.db()).unwrap();
+            conn.query_row(
+                "SELECT source, source_session_id, source_path FROM sessions WHERE source_path LIKE '%a.jsonl'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .unwrap()
+        };
+        crate::store::assign::assign_session_project(&Connection::open(dir.db()).unwrap(), &source, &sid, &spath, "C:\\Target", 7).unwrap();
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        let conn = Connection::open(dir.db()).unwrap();
+        let (key, shown): (String, String) = conn
+            .query_row("SELECT project_key, project_path FROM session_projects WHERE source_session_id = ?1", [&sid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((key.as_str(), shown.as_str()), ("c:/target", "C:/Target"), "指定保留，键按新规则算");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_project_assignments", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    // 安全审查 N5：换库被中断留下的备份，只能在拿到换库锁之后才恢复；锁被占着时重建等待，库文件仍不在
+    #[test]
+    fn recovery_waits_for_the_swap_lock() {
+        let dir = TempDir::new("keys_recover_lock");
+        let root = setup(&dir);
+        let db = dir.db();
+        std::fs::rename(&db, with_suffix(&db, ".bak")).unwrap();
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let (db2, l2, r2) = (db.clone(), lock.clone(), root.clone());
+        let t = std::thread::spawn(move || rebuild_with_lock(&db2, &r2, NOW + 1, &l2).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!db.exists(), "锁被占着时不应恢复备份");
+        drop(held);
+        t.join().unwrap().unwrap();
+        assert_eq!(grant_keys(&db), vec!["c:/work/demo".to_string()]);
+    }
+
+    // 第 3 版的库（授权按显示路径，没有键列）重建：授权按迁移的同一规则得到键，不丢失
+    #[test]
+    fn rebuild_from_a_v3_database_keeps_grants_by_key() {
+        let dir = TempDir::new("keys_from_v3");
+        let root = setup(&dir);
+        Connection::open(dir.db()).unwrap().execute_batch(schema::DOWNGRADE_V4_TO_V3).unwrap();
+        rebuild(&dir.db(), &root, NOW + 1).unwrap();
+        assert_eq!(grant_keys(&dir.db()), vec!["c:/work/demo".to_string()]);
+        let conn = Connection::open(dir.db()).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
+    }
+
+    // 对账只比键：备份里同一个键、显示路径不同，新库里的授权保留；备份里没有这个键，新库里的删除
+    #[test]
+    fn reconciliation_compares_keys_not_display_paths() {
+        let dir = TempDir::new("keys_reconcile");
+        let db = dir.0.join("new.db");
+        let bak = dir.0.join("old.db");
+        for (path, key, shown) in [(&db, "c:/work/demo", "C:/Work/Demo"), (&bak, "c:/work/demo", "c:/work/demo")] {
+            let conn = schema::open(path).unwrap();
+            conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?2, 1)", rusqlite::params![key, shown]).unwrap();
+        }
+        reconcile_grants(&db, &bak).unwrap();
+        assert_eq!(grant_keys(&db), vec!["c:/work/demo".to_string()], "同一个键，显示路径不同，仍保留");
+
+        let gone = dir.0.join("gone.db");
+        {
+            let conn = schema::open(&gone).unwrap();
+            conn.execute("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES ('/p/gone', '/p/gone', 1)", []).unwrap();
+        }
+        reconcile_grants(&db, &gone).unwrap();
+        assert!(grant_keys(&db).is_empty(), "备份里没有的键，新库里删除");
     }
 }
