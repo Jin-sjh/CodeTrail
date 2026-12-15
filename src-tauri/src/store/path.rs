@@ -18,7 +18,10 @@ pub fn canonical(raw: &str) -> Option<Canon> {
     if trimmed.is_empty() {
         return None;
     }
-    let s = trimmed.replace('\\', "/");
+    // 反斜杠换成斜杠（Windows 写法）。Unix 绝对路径（单个 `/` 开头）里的反斜杠是文件名的一部分，原样保留，
+    // 否则 `/x/a\b` 与 `/x/a/b` 会得到同一个键（安全审查 N5）
+    let unix_abs = trimmed.starts_with('/') && !trimmed.starts_with("//");
+    let s = if unix_abs { trimmed.to_string() } else { trimmed.replace('\\', "/") };
 
     // 先切出根：盘符（统一大写）、UNC（保留开头的 `//`）、单斜杠根，或相对路径。
     let bytes = s.as_bytes();
@@ -173,6 +176,12 @@ mod tests {
     fn drive_and_unc_keys_are_lowercase() {
         assert_eq!(key("C:\\Work\\Demo"), "c:/work/demo");
         assert_eq!(key("\\\\Server\\Share\\X"), "//server/share/x");
+    }
+
+    #[test]
+    fn backslashes_in_unix_absolute_paths_are_part_of_the_name() {
+        assert_ne!(key("/x/a\\b"), key("/x/a/b"));
+        assert_eq!(key("C:\\x\\a"), key("c:/x/a"));
     }
 
     #[test]

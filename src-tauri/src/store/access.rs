@@ -205,7 +205,7 @@ pub fn read_session(
 ) -> Result<SessionRead, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let sql = format!(
-        "SELECT s.id, s.source, s.source_session_id, s.project_path, substr(s.title, 1, ?3), length(s.title),
+        "SELECT s.id, s.source, s.source_session_id, (SELECT sp.project_path FROM session_projects sp WHERE sp.session_id = s.id), substr(s.title, 1, ?3), length(s.title),
                 s.started_at_ms, s.ended_at_ms, s.source_path
            FROM sessions s
           WHERE s.source = ?1 AND s.source_session_id = ?2 AND (?4 IS NULL OR s.source_path = ?4)
@@ -380,7 +380,7 @@ fn touch_rows(
     };
     // 一个动作对同一路径可能有多条触达：EXISTS 保证一个动作只出一行，触达类型有写取写
     let sql = format!(
-        "SELECT s.source, s.source_session_id, s.project_path, s.source_path, a.source_line, t.idx, a.idx, a.tool_name,
+        "SELECT s.source, s.source_session_id, (SELECT sp.project_path FROM session_projects sp WHERE sp.session_id = s.id), s.source_path, a.source_line, t.idx, a.idx, a.tool_name,
                 (SELECT CASE WHEN MAX(f.access = 'write') = 1 THEN 'write' ELSE 'read' END
                    FROM file_touches f WHERE f.action_id = a.id AND f.path_key = ?1),
                 a.is_error,
@@ -1536,5 +1536,24 @@ mod key_tests {
         let narrow = project_activity_between(&conn, "C:/Work/Demo", 1000, 2000, Page::first(20)).unwrap();
         assert_eq!(narrow.hits.len(), 1, "半开区间：2000 不含");
         assert!(matches!(project_activity_between(&conn, "/p/other", 0, 9999, Page::first(20)), Err(StoreError::NotAuthorized)));
+    }
+
+    // 安全审查 N5：会话的解析路径属于未授权项目，手动指定到已授权项目后，输出的项目路径是已授权的那个，
+    // 不把原来的未授权路径带出来
+    #[test]
+    fn a_reassigned_session_does_not_leak_its_parsed_project() {
+        let (_d, mut conn) = db("keys_leak");
+        add_session(&conn, "a.jsonl", "claude_code", "/clients/secret");
+        let sid = "sid-a.jsonl";
+        let at = add_turn(&conn, conn.query_row("SELECT id FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0, 1, Some(1000), "q", true);
+        add_action(&conn, at, 0, 2, Some(1100), "Edit", "{}", "ok", &["/p/alpha/x.txt"]);
+        sync(&mut conn);
+        crate::store::assign::assign_session_project(&conn, "claude_code", sid, "a.jsonl", "/p/alpha", 1).unwrap();
+        set_project_access(&mut conn, "/p/alpha", true, 1).unwrap();
+        let page = file_history(&conn, "/p/alpha", "/p/alpha/x.txt", false, true, Page::first(20)).unwrap();
+        assert_eq!(page.touches.len(), 1);
+        assert_eq!(page.touches[0].project_path.as_deref(), Some("/p/alpha"), "不输出解析时的未授权路径");
+        let read = read_session(&conn, "claude_code", sid, None, 0, 5, ReadCaps { field_chars: 1500, short_chars: 500, max_actions: 8 }).unwrap();
+        assert_eq!(read.session.project_path.as_deref(), Some("/p/alpha"));
     }
 }

@@ -357,7 +357,7 @@ fn run(
     };
     let limit = page.effective_limit();
     let sql = format!(
-        "SELECT u.id, u.kind, s.source, s.source_session_id, s.project_path, s.source_path, {line} AS line,
+        "SELECT u.id, u.kind, s.source, s.source_session_id, (SELECT sp.project_path FROM session_projects sp WHERE sp.session_id = s.id), s.source_path, {line} AS line,
                 t.idx, a.idx, a.tool_name, {time} AS time
            FROM {from}
           WHERE {conds}
