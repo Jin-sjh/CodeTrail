@@ -625,3 +625,37 @@ fn huge_tool_names_ids_and_paths_cannot_push_a_response_over_the_budget() {
     assert_eq!(rs["session"]["header_truncated"], json!(true));
     assert!(rs["next_cursor"].is_string(), "9 个大轮次放不进一页，游标不能因为超长的来源路径而撑爆响应");
 }
+
+// N5 任务 3.4「参数按键匹配」：项目与文件参数的每种写法经 MCP 得到同一批结果
+#[test]
+fn project_and_file_arguments_match_by_key_in_every_spelling() {
+    use crate::store::search::tests::{add_action, add_session, add_turn, sync};
+    let (_d, db, tools) = setup("tl_keys");
+    let mut conn = fixture::writable(&db);
+    let w = add_session(&conn, "w.jsonl", "claude_code", "C:\\Work\\Demo");
+    let wt = add_turn(&conn, w, 0, 1, Some(DAY + 1000), "q", true);
+    add_action(&conn, wt, 0, 2, Some(DAY + 1100), "Edit", "{}", "ok", &["C:\\Work\\Demo\\o1.txt"]);
+    sync(&mut conn);
+    crate::store::grants::set_project_access(&mut conn, "C:/Work/Demo", true, 1).unwrap();
+    drop(conn);
+    for project in ["C:\\Work\\Demo", "c:/work/demo", "C:/Work/Demo/"] {
+        let v = ok(&tools, "project_activity", json!({ "project": project, "kinds": "actions", "since": "2000-01-01", "until": "2100-01-01" }));
+        assert_eq!(v["items"].as_array().unwrap().len(), 1, "项目写法 {project}: {v}");
+        for file in ["C:\\Work\\Demo\\o1.txt", "c:/work/demo/o1.txt"] {
+            let v = ok(&tools, "file_history", json!({ "project": project, "file": file }));
+            assert_eq!(v["touches"].as_array().unwrap().len(), 1, "项目 {project}，文件 {file}: {v}");
+        }
+    }
+}
+
+// N5 任务 3.4「版本 3 的库只读打开」：返回版本错误，不迁移，库文件的字节不变，也不当作全部未授权
+#[test]
+fn a_version_3_database_is_refused_without_being_changed() {
+    let (_d, db, tools) = setup("tl_v3");
+    fixture::writable(&db).execute_batch(crate::store::schema::DOWNGRADE_V4_TO_V3).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let e = err(&tools, "list_projects", json!({}));
+    assert!(e.contains("版本") && e.contains("升级"), "{e}");
+    assert!(!e.contains(db.to_str().unwrap()), "错误里不含路径");
+    assert_eq!(std::fs::read(&db).unwrap(), before, "库文件的字节不变");
+}

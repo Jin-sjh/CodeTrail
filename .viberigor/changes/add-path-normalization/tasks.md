@@ -121,7 +121,7 @@
   - Verify: `cargo test … store::access`；改坏复核：让 `file_trail` 不过滤授权，对应测试失败；全量 `cargo test …`。
   - Depends on: 3.2
 
-- [ ] 3.4 MCP 参数规范化与版本 3 的只读打开（设计 D7）
+- [x] 3.4 MCP 参数规范化与版本 3 的只读打开（设计 D7）
   - Files: `src-tauri/src/store/access.rs`（`open_readonly` 对版本 3 返回 `UnsupportedVersion`）、`src-tauri/src/mcp/tools.rs`（参数经 `access`，代码基本不变）
   - Steps:
     - 先写失败的测试：版本 3 的库经 MCP 只读打开返回 `UnsupportedVersion`，不迁移、库文件不变；`project_activity`、`file_history`（项目与文件）、`read_session`（`source_path`）、`search` 的项目过滤对两种写法返回同一批；错误信息与此前相同，不含路径。
