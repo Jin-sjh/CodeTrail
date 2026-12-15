@@ -525,8 +525,8 @@ fn read_session_cursor_keeps_the_first_pages_source_path_when_a_second_file_appe
         conn.execute("INSERT INTO source_files (source, path, status, missing) VALUES ('claude_code', 'h1-later.jsonl', 'ok', 0)", []).unwrap();
         let fid = conn.last_insert_rowid();
         conn.execute(
-            "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
-             VALUES (?1, 'claude_code', 'h1', ?2, '[]', '[]', '[]', 'complete', 1, 'h1-later.jsonl')",
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+             VALUES (?1, 'claude_code', 'h1', ?2, ?2, '[]', '[]', '[]', 'complete', 1, 'h1-later.jsonl')",
             rusqlite::params![fid, BIG],
         )
         .unwrap();

@@ -430,9 +430,9 @@ pub(crate) mod tests {
         .unwrap();
         let file_id = conn.last_insert_rowid();
         conn.execute(
-            "INSERT INTO sessions (file_id, source, source_session_id, project_path, models, observed_session_ids,
+            "INSERT INTO sessions (file_id, source, source_session_id, project_path, project_key, models, observed_session_ids,
                                    diagnostics, status_kind, schema_version, source_path)
-             VALUES (?1, ?2, ?3, ?4, '[]', '[]', '[]', 'complete', 1, ?5)",
+             VALUES (?1, ?2, ?3, ?4, ?4, '[]', '[]', '[]', 'complete', 1, ?5)",
             params![file_id, source, format!("sid-{}", path), project, path],
         )
         .unwrap();

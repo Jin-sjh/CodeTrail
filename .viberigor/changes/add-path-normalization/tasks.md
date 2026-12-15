@@ -57,7 +57,7 @@
   - Verify: `cargo test … store::ingest`；改坏复核：去掉规范化调用，对应测试失败；全量 `cargo test …`。
   - Depends on: 2.2
 
-- [ ] 2.4 授权按键（设计 D6，`grants.rs`）
+- [x] 2.4 授权按键（设计 D6，`grants.rs`）
   - Files: `src-tauri/src/store/grants.rs`
   - Steps:
     - 先写失败的测试：
