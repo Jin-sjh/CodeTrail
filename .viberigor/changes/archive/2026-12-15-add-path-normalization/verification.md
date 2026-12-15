@@ -113,10 +113,10 @@ No critical issues. The 4 warnings are handled above: 2 design revisions made, 1
 
 ## 交付
 
-- 分支：`feat/n5-path-normalization`（推送至 origin，提交 `a55d5b3`；未强推，未合并）。
-- PR：[#12](https://github.com/Jin-sjh/CodeTrail/pull/12)，基线 `docs/n7-archive`，状态：打开（2026-12-15 查询）。PR 描述为 9 节模板。
-- CI：待查。应用无法把该 PR 绑定到本会话（应用读取失败），因此本会话无法跟踪 CI；需要用户在应用中确认或手动查看 Actions。
-- 未合并。N7 尚未合并到 `main`，本 PR 以 `docs/n7-archive` 为基线；合并顺序需用户决定。
+- PR #12（`feat/n5-path-normalization` → `docs/n7-archive`）：已合并，合并提交 `e0d329a`。CI：运行 49449072861（提交 `770b114`），三个平台全部通过。
+- PR #13（`feat/n5-path-normalization-main` → `main`）：已合并，合并提交 `3637617`，包含 N5 的 23 个提交（不含合并提交）。CI：运行 49452276275（提交 `912a4b1`），三个平台全部通过。PR 描述为 9 节模板。
+- 应用无法把这两个 PR 绑定到本会话，因此 CI 是通过 GitHub API 跟踪的。
 - 变更说明（用户可见）：数据库升级到第 4 版（原地迁移，失败回滚）；路径按规范形式比较，Windows 路径大小写不敏感、Unix 路径敏感；新增手动指定会话项目；新增三种串联查询；MCP 路径参数按规范化规则匹配。旧版本程序打开第 4 版的库会拒绝写入。
 - 范围外问题：I-002、I-003、I-005、I-006、I-007 未处理，记在问题清单中。
-- 真实会话冒烟测试（`CODETRAIL_SMOKE=1`）：未运行。
+- 真实会话冒烟测试（`CODETRAIL_SMOKE=1`）：未运行，需用户另行同意。
+- 符号链接测试（`symlinks_are_not_resolved`）：本机不允许创建符号链接，在本机提前返回；在 Unix CI 上生效。

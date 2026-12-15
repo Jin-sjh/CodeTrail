@@ -18,6 +18,7 @@
 - 2026-12-08 更新：本机 Rust 已可用。`cargo check` exit 0；`cargo test` exit 0，15 passed。基线已写入 baseline.md
 - 2026-12-08 更新：新增 `main.rs` 的 `feature_tests` 模块（9 个特征测试，只用临时目录）。`cargo test` exit 0，24 passed。业务代码未改动。
 - 验证边界：本机可运行 `cargo check`、`cargo test`、`npm run lint`、`npm test`、`npm run build`；`npm run tauri dev` 在 Windows 上可启动（I-004 已于 2026-12-11 修复）；本会话没有操作原生窗口的工具，窗口内操作需用户手动验证
+- 2026-12-15 更新（交付记录）：PR #13 已合并到 `main`（合并提交 `3637617`，包含 N5 的 23 个提交），归档记录已更新。
 - 2026-12-15 更新：N5 路径规范化已完成：PR #12 合并到 `docs/n7-archive`（合并提交 `e0d329a`，CI 三个系统全部通过）；需求目录已归档到 `.viberigor/changes/archive/2026-12-15-add-path-normalization/`，经验记录见其中的 `knowledge.md`。规则草稿 `rule-draft-tauri-backend.md` 与 knowledge.md 的“预防”一节待用户审核，未写入 `.viberigor/rules/`。
 - 最后更新时间：2026-12-13
 
