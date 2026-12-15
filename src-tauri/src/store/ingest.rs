@@ -78,13 +78,6 @@ pub(crate) fn rebuild_inner(
     swap_lock: &Mutex<()>,
     hook: &dyn Fn(RebuildStep),
 ) -> Result<IngestReport, StoreError> {
-    recover_swap(db_path)?;
-    if db_path.exists() {
-        let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > schema::DB_VERSION {
-            return Err(StoreError::NewerVersion { found: version, supported: schema::DB_VERSION });
-        }
-    }
     let tmp = with_suffix(db_path, ".rebuild");
     let bak = with_suffix(db_path, ".bak");
     remove_db_files(&tmp);
@@ -103,6 +96,16 @@ pub(crate) fn rebuild_inner(
     }
     // 从这里到换库完成、对账结束，不让管理授权的命令插进来
     let _swap = swap_lock.lock().unwrap_or_else(|e| e.into_inner());
+    // 恢复被中断的换库也必须在锁内：锁外恢复会与另一个恢复、或与管理命令的读写交错（安全审查 N5）
+    recover_swap(db_path)?;
+    // 版本检查放在恢复之后：恢复回来的库才是要换下的那个
+    if db_path.exists() {
+        let version: i64 = Connection::open(db_path)?.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > schema::DB_VERSION {
+            remove_db_files(&tmp);
+            return Err(StoreError::NewerVersion { found: version, supported: schema::DB_VERSION });
+        }
+    }
     // 把临时库的 WAL 并回主文件并改回普通日志模式，换入时只需移动一个文件
     let fold = (|| -> Result<(), StoreError> {
         // 授权是用户设置的，不能从来源文件重新得到：先把原库的授权带进新库；读不出或写不进，整次失败
@@ -2718,6 +2721,24 @@ mod key_rebuild_tests {
         assert_eq!((key.as_str(), shown.as_str()), ("c:/target", "C:/Target"), "指定保留，键按新规则算");
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_project_assignments", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+    }
+
+    // 安全审查 N5：换库被中断留下的备份，只能在拿到换库锁之后才恢复；锁被占着时重建等待，库文件仍不在
+    #[test]
+    fn recovery_waits_for_the_swap_lock() {
+        let dir = TempDir::new("keys_recover_lock");
+        let root = setup(&dir);
+        let db = dir.db();
+        std::fs::rename(&db, with_suffix(&db, ".bak")).unwrap();
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let (db2, l2, r2) = (db.clone(), lock.clone(), root.clone());
+        let t = std::thread::spawn(move || rebuild_with_lock(&db2, &r2, NOW + 1, &l2).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!db.exists(), "锁被占着时不应恢复备份");
+        drop(held);
+        t.join().unwrap().unwrap();
+        assert_eq!(grant_keys(&db), vec!["c:/work/demo".to_string()]);
     }
 
     // 第 3 版的库（授权按显示路径，没有键列）重建：授权按迁移的同一规则得到键，不丢失
