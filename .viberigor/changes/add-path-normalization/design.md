@@ -78,7 +78,7 @@
 - `sessions.project_path` 保存解析器给出的规范形式，手动指定 MUST NOT 改它。这一点只影响手动指定；迁移时的规范化是把 `sessions.project_path` 改成规范形式，不是手动指定。
 - “已授权”判断、列表、串联查询全部经过视图，而不是 `sessions` 表。
 - 未归属：视图里 `project_key` 为空的会话。
-- 指定命令 `assign_session_project(source, session_id, source_path, project_path)`：先 `recover_swap`，取 `swap_lock`；规范化目标路径，为空则返回错误（不留记录）；目标不需要已有会话或授权。空的 `project_path` 表示清除指定。
+- 指定命令 `assign_session_project(source, session_id, source_path, project_path)`：先取 `swap_lock`，锁内 `recover_swap`（与 `with_trace_db` 一致；规格一致性 WARNING 4 的修订）；规范化目标路径，为空则返回错误（不留记录）；目标不需要已有会话或授权。空的 `project_path` 表示清除指定。
 - 重建：指定表与授权一起复制到新库，复制时按新规则重算键；对账按键比较（见 D6）。
 
 备选：直接改 `sessions.project_path`。不采用：会丢失解析器给出的归属，重建后找不回。
@@ -104,7 +104,7 @@
 ### D7 MCP 行为与错误
 
 - MCP 通过只读打开（`open_readonly`）访问库，它不迁移。库是版本 3 时返回 `UnsupportedVersion`，错误信息说明需要先打开桌面应用升级库；不返回“全部未授权”。
-- 所有接收路径参数的工具（`project_activity` 的项目、`file_history` 的项目与文件、`read_session` 的 `source_path`、`search` 的项目过滤）的参数都经 `canonical` 后再比较。错误信息与此前相同。
+- 所有接收路径参数的工具（`project_activity` 的项目、`file_history` 的项目与文件、`search` 的项目过滤）的参数都经 `canonical` 后再比较。`read_session` 的 `source_path` 不经规范化：它是工具上一条结果原样给出的来源文件路径，规范化会破坏翻页与读取（规格一致性 WARNING 3 的修订；原因见 verification.md 3.4）。错误信息与此前相同。
 - 响应里的项目路径显示 `display`。
 
 ### D8 写入时的规范化

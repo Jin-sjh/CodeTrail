@@ -225,4 +225,24 @@ mod tests {
     fn a_path_that_does_not_exist_is_normalized_the_same_way() {
         assert_eq!(display("/definitely/not/here/x"), "/definitely/not/here/x");
     }
+
+    // 安全审查/规格一致性 N5：符号链接不解析，指向同一目录的两个路径是两个键（规格 path-normalization）。
+    // 创建符号链接需要权限，没有权限时跳过（与 security.rs 的做法一致）
+    #[test]
+    fn symlinks_are_not_resolved() {
+        let dir = crate::store::test_util::TempDir::new("path_symlink");
+        let real = dir.0.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.0.join("link");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&real, &link).is_ok();
+        if !made {
+            return;
+        }
+        let raw_link = link.to_string_lossy().to_string();
+        let raw_real = real.to_string_lossy().to_string();
+        assert_ne!(key(&raw_link), key(&raw_real), "符号链接不解析：两个路径是两个键");
+    }
 }
