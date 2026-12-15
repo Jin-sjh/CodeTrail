@@ -36,7 +36,7 @@
   - Verify: `cargo test … store::schema`；改坏复核：去掉一个索引，对应测试失败。
   - Depends on: 1.2
 
-- [ ] 2.2 版本 3 到 4 的迁移（设计 D3）
+- [x] 2.2 版本 3 到 4 的迁移（设计 D3）
   - Files: `src-tauri/src/store/schema.rs`（`migrate_v3_to_v4`）
   - Steps:
     - 先写失败的测试（夹具用 `SCHEMA_V3` 手写建库）：

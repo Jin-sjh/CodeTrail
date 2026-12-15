@@ -4,6 +4,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+use super::path::canonical;
 use super::StoreError;
 
 /// 本应用写的库版本（`PRAGMA user_version`）。
@@ -378,8 +379,13 @@ fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
     tx.commit().map_err(failed)
 }
 
-/// 第 3 版迁移到第 4 版（N5 设计 D3）的结构部分：加列、建表和视图、按旧值填键、写版本号，一个事务。
-/// 键的重算与授权合并在任务 2.2；这一步之后旧数据的键只是原样复制的显示路径。
+// 测试用：让下一次第 3 版到第 4 版的迁移在写版本号之前失败（验证整个事务回滚）。
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_V4_MIGRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 第 3 版迁移到第 4 版（N5 设计 D3）：结构、路径与键、授权合并、版本号，全部在一个立即事务里。
 fn migrate_v3_to_v4(conn: &mut Connection) -> Result<(), StoreError> {
     let failed = |e: rusqlite::Error| StoreError::MigrationFailed(e.to_string());
     let tx = begin_immediate(conn).map_err(failed)?;
@@ -387,8 +393,70 @@ fn migrate_v3_to_v4(conn: &mut Connection) -> Result<(), StoreError> {
         return Ok(());
     }
     tx.execute_batch(SCHEMA_V4).map_err(failed)?;
+    rewrite_paths_v4(&tx).map_err(failed)?;
+    merge_grants_v4(&tx).map_err(failed)?;
+    #[cfg(test)]
+    if FAIL_V4_MIGRATION.with(|f| f.replace(false)) {
+        return Err(StoreError::MigrationFailed("测试注入的失败".into()));
+    }
     tx.pragma_update(None, "user_version", DB_VERSION).map_err(failed)?;
     tx.commit().map_err(failed)
+}
+
+/// 把会话的项目路径和文件触达的路径改成规范形式，并填上键。映射按不同的原始值算一次；
+/// 规范化不做 IO，所以在事务里算不会长时间占写锁。空白路径没有项目：会话的路径和键置为空。
+fn rewrite_paths_v4(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    for raw in distinct_values(tx, "SELECT DISTINCT project_path FROM sessions WHERE project_path IS NOT NULL")? {
+        match canonical(&raw) {
+            Some(c) => tx.execute(
+                "UPDATE sessions SET project_path = ?1, project_key = ?2 WHERE project_path = ?3",
+                rusqlite::params![c.display, c.key, raw],
+            )?,
+            None => tx.execute("UPDATE sessions SET project_path = NULL, project_key = NULL WHERE project_path = ?1", [raw])?,
+        };
+    }
+    for raw in distinct_values(tx, "SELECT DISTINCT path FROM file_touches")? {
+        match canonical(&raw) {
+            Some(c) => tx.execute(
+                "UPDATE file_touches SET path = ?1, path_key = ?2 WHERE path = ?3",
+                rusqlite::params![c.display, c.key, raw],
+            )?,
+            // 没有有效路径的触达保留原值，键为空，不参与按路径的查询
+            None => tx.execute("UPDATE file_touches SET path_key = NULL WHERE path = ?1", [raw])?,
+        };
+    }
+    Ok(())
+}
+
+/// 授权按键合并：同一个键的多行变成一行，授权取并集（行存在即授权），授予时间取最早的一行，
+/// 显示路径取这一行的规范形式。键算不出来的行（无效路径）原样保留。
+fn merge_grants_v4(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let rows: Vec<(String, i64)> = {
+        let mut stmt = tx.prepare("SELECT project_path, granted_at_ms FROM project_access ORDER BY granted_at_ms, project_path")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut merged: std::collections::BTreeMap<String, (String, i64)> = std::collections::BTreeMap::new();
+    for (raw, granted) in rows {
+        let (key, display) = match canonical(&raw) {
+            Some(c) => (c.key, c.display),
+            None => (raw.clone(), raw),
+        };
+        // 行按授予时间升序读出，第一次出现的行就是最早的
+        merged.entry(key).or_insert((display, granted));
+    }
+    tx.execute("DELETE FROM project_access", [])?;
+    let mut ins = tx.prepare("INSERT INTO project_access (project_key, project_path, granted_at_ms) VALUES (?1, ?2, ?3)")?;
+    for (key, (display, granted)) in merged {
+        ins.execute(rusqlite::params![key, display, granted])?;
+    }
+    Ok(())
+}
+
+fn distinct_values(tx: &rusqlite::Transaction<'_>, sql: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = tx.prepare(sql)?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    rows.collect()
 }
 
 #[cfg(test)]
@@ -1027,5 +1095,134 @@ mod v4_tests {
         assert!(!has_object(&conn, "view", "session_projects"));
         assert!(!has_object(&conn, "table", "session_project_assignments"));
         assert_eq!(primary_key(&conn, "project_access"), vec!["project_path".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod v4_data_tests {
+    use super::*;
+    use crate::store::test_util::TempDir;
+
+    fn one(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// 手写一个第 3 版的库，并执行 `setup`（虚构数据）。
+    fn version_3_db(dir: &TempDir, setup: &str) -> std::path::PathBuf {
+        let db = dir.db();
+        let conn = Connection::open(&db).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.execute_batch(SCHEMA_V3).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch(setup).unwrap();
+        db
+    }
+
+    /// 三个会话：两个写法不同的 Windows 路径，一个没有项目路径；每个会话有一个动作、写一个文件。
+    const SESSIONS: &str = "
+        INSERT INTO source_files (id, source, path, status, created_ms) VALUES
+            (1, 'claude_code', 'a.jsonl', 'ok', 1), (2, 'claude_code', 'b.jsonl', 'ok', 1), (3, 'claude_code', 'c.jsonl', 'ok', 1);
+        INSERT INTO sessions (id, file_id, source, source_session_id, project_path, started_at_ms, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path) VALUES
+            (1, 1, 'claude_code', 's1', 'C:\\Work\\Demo', 1, '[]', '[]', '[]', 'full', 1, 'a.jsonl'),
+            (2, 2, 'claude_code', 's2', 'c:/work/demo', 2, '[]', '[]', '[]', 'full', 1, 'b.jsonl'),
+            (3, 3, 'claude_code', 's3', NULL, 3, '[]', '[]', '[]', 'full', 1, 'c.jsonl');
+        INSERT INTO turns (id, session_id, source, idx, kind, is_copy, is_canonical, image_count) VALUES
+            (1, 1, 'claude_code', 0, 'user', 0, 1, 0), (2, 2, 'claude_code', 0, 'user', 0, 1, 0), (3, 3, 'claude_code', 0, 'user', 0, 1, 0);
+        INSERT INTO actions (id, turn_id, session_id, source, idx, call_id, is_copy, is_canonical, kind, tool_name, input, output_has_non_text)
+            VALUES (1, 1, 1, 'claude_code', 0, 'c1', 0, 1, 'edit', 'Edit', '{}', 0),
+                   (2, 2, 2, 'claude_code', 0, 'c2', 0, 1, 'edit', 'Edit', '{}', 0),
+                   (3, 3, 3, 'claude_code', 0, 'c3', 0, 1, 'edit', 'Edit', '{}', 0);
+        INSERT INTO file_touches (action_id, idx, path, access) VALUES
+            (1, 0, 'C:\\Work\\Demo\\src\\a.rs', 'write'),
+            (2, 0, 'c:/work/demo/src/a.rs', 'write'),
+            (3, 0, 'relative\\x.rs', 'write');
+    ";
+
+    #[test]
+    fn migration_rewrites_session_paths_to_their_canonical_form_and_key() {
+        let dir = TempDir::new("v4_rewrite");
+        let db = version_3_db(&dir, SESSIONS);
+        let conn = open(&db).unwrap();
+        let row = |id: i64| -> (Option<String>, Option<String>) {
+            conn.query_row("SELECT project_path, project_key FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        assert_eq!(row(1), (Some("C:/Work/Demo".into()), Some("c:/work/demo".into())));
+        assert_eq!(row(2), (Some("C:/work/demo".into()), Some("c:/work/demo".into())), "显示路径是它自己的规范形式（盘符大写，其余保留）");
+        assert_eq!(row(3), (None, None), "没有项目路径的会话保持没有项目");
+        assert_eq!(one(&conn, "SELECT COUNT(DISTINCT project_key) FROM sessions WHERE project_key IS NOT NULL"), 1, "两个写法合并为一个键");
+    }
+
+    #[test]
+    fn migration_rewrites_touched_paths_and_their_keys() {
+        let dir = TempDir::new("v4_touch");
+        let db = version_3_db(&dir, SESSIONS);
+        let conn = open(&db).unwrap();
+        let touch = |action: i64| -> (String, Option<String>) {
+            conn.query_row("SELECT path, path_key FROM file_touches WHERE action_id = ?1", [action], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        assert_eq!(touch(1), ("C:/Work/Demo/src/a.rs".into(), Some("c:/work/demo/src/a.rs".into())));
+        assert_eq!(touch(2), ("C:/work/demo/src/a.rs".into(), Some("c:/work/demo/src/a.rs".into())));
+        assert_eq!(touch(3), ("relative/x.rs".into(), Some("relative/x.rs".into())), "相对路径保持相对");
+    }
+
+    #[test]
+    fn migration_merges_grants_of_the_same_project_and_keeps_the_earliest_grant() {
+        let dir = TempDir::new("v4_grants");
+        let db = version_3_db(
+            &dir,
+            "INSERT INTO project_access (project_path, granted_at_ms) VALUES ('C:\\Work\\Demo', 50), ('c:/work/demo', 30), ('/p/unix', 9);",
+        );
+        let conn = open(&db).unwrap();
+        assert_eq!(one(&conn, "SELECT COUNT(*) FROM project_access"), 2, "两行合并为一个键，Unix 路径一行");
+        let (key, display, granted): (String, String, i64) = conn
+            .query_row("SELECT project_key, project_path, granted_at_ms FROM project_access WHERE project_key = 'c:/work/demo'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((key.as_str(), display.as_str(), granted), ("c:/work/demo", "C:/work/demo", 30), "显示路径取最早的授权行");
+        assert_eq!(one(&conn, "SELECT granted_at_ms FROM project_access WHERE project_key = '/p/unix'"), 9);
+    }
+
+    #[test]
+    fn migration_treats_a_blank_session_path_as_no_project() {
+        let dir = TempDir::new("v4_blank");
+        let db = version_3_db(
+            &dir,
+            "INSERT INTO source_files (id, source, path, status, created_ms) VALUES (1, 'claude_code', 'a.jsonl', 'ok', 1);
+             INSERT INTO sessions (id, file_id, source, source_session_id, project_path, started_at_ms, models, observed_session_ids, diagnostics, status_kind, schema_version, source_path)
+                VALUES (1, 1, 'claude_code', 's1', '   ', 1, '[]', '[]', '[]', 'full', 1, 'a.jsonl');",
+        );
+        let conn = open(&db).unwrap();
+        let (path, key): (Option<String>, Option<String>) =
+            conn.query_row("SELECT project_path, project_key FROM sessions WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((path, key), (None, None));
+    }
+
+    #[test]
+    fn a_failed_migration_rolls_back_every_step_and_leaves_version_3() {
+        let dir = TempDir::new("v4_rollback");
+        let db = version_3_db(&dir, SESSIONS);
+        let before = {
+            let c = Connection::open(&db).unwrap();
+            c.query_row("SELECT project_path FROM sessions WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap()
+        };
+        FAIL_V4_MIGRATION.with(|f| f.set(true));
+        let err = match open(&db) {
+            Ok(_) => panic!("注入的失败应让打开失败"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, StoreError::MigrationFailed(_)), "{err:?}");
+        let c = Connection::open(&db).unwrap();
+        assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(c.query_row("SELECT project_path FROM sessions WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap(), before);
+        assert_eq!(one(&c, "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'project_key'"), 0, "新增的列也被回滚");
+        // 下一次打开能完成迁移
+        drop(c);
+        let conn = open(&db).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
     }
 }
