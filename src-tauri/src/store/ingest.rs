@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::mask::mask_session;
+use super::path::canonical;
 use super::{schema, IngestReport, StoreError, MASK_VERSION};
 use crate::trace::claude_code::{
     discover_session_files_with_errors, parse_session_file, SessionFile, PARSER_NAME, PARSER_VERSION,
@@ -540,12 +541,14 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
         ParseStatus::MetadataOnly { reason } => ("metadata_only", Some(reason.as_str())),
     };
     let parent = s.parent.as_ref();
+    // 项目路径写入规范形式和键（N5 设计 D8）；空白路径视为没有项目
+    let project = s.project_path.as_deref().and_then(canonical);
     tx.execute(
         "INSERT INTO sessions (file_id, source, source_session_id,
             parent_session_id, parent_tool_call_id, parent_agent_id, parent_agent_type,
             project_path, git_branch, title, started_at_ms, ended_at_ms,
-            models, observed_session_ids, diagnostics, status_kind, status_reason, schema_version, source_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            models, observed_session_ids, diagnostics, status_kind, status_reason, schema_version, source_path, project_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             file_id,
             source,
@@ -554,7 +557,7 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
             parent.and_then(|p| p.tool_call_id.as_ref()),
             parent.and_then(|p| p.agent_id.as_ref()),
             parent.and_then(|p| p.agent_type.as_ref()),
-            s.project_path,
+            project.as_ref().map(|c| c.display.as_str()),
             s.git_branch,
             s.title,
             s.started_at_ms,
@@ -566,6 +569,7 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
             status_reason,
             s.schema_version,
             s.source_ref.path,
+            project.as_ref().map(|c| c.key.as_str()),
         ],
     )?;
     let session_id = tx.last_insert_rowid();
@@ -582,7 +586,7 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
     )?;
     let mut touch_stmt =
-        tx.prepare_cached("INSERT INTO file_touches (action_id, idx, path, access) VALUES (?1, ?2, ?3, ?4)")?;
+        tx.prepare_cached("INSERT INTO file_touches (action_id, idx, path, path_key, access) VALUES (?1, ?2, ?3, ?4, ?5)")?;
     for turn in &s.turns {
         turn_stmt.execute(params![
             session_id,
@@ -624,7 +628,12 @@ pub(crate) fn write_session(tx: &Transaction, file_id: i64, s: &TraceSession) ->
             let action_id = tx.last_insert_rowid();
             counts.actions += 1;
             for (fi, t) in a.file_touches.iter().enumerate() {
-                touch_stmt.execute(params![action_id, fi as i64, t.path, enum_str(&t.access)])?;
+                // 无效路径（规范化为空）保留原值，键为空
+                let (path, key) = match canonical(&t.path) {
+                    Some(c) => (c.display, Some(c.key)),
+                    None => (t.path.clone(), None),
+                };
+                touch_stmt.execute(params![action_id, fi as i64, path, key, enum_str(&t.access)])?;
                 counts.file_touches += 1;
             }
         }
@@ -787,6 +796,22 @@ pub(crate) mod read_back {
 
 #[cfg(test)]
 mod tests {
+
+    /// 解析器的输出按“写入时的规则”改成库里的样子：项目路径与触达路径取规范形式（N5 设计 D8）。
+    /// 圆整比较时，库里读回的会话应等于它。
+    fn as_stored(mut s: TraceSession) -> TraceSession {
+        s.project_path = s.project_path.as_deref().and_then(crate::store::path::canonical).map(|c| c.display);
+        for turn in s.turns.iter_mut() {
+            for action in turn.actions.iter_mut() {
+                for ft in action.file_touches.iter_mut() {
+                    if let Some(c) = crate::store::path::canonical(&ft.path) {
+                        ft.path = c.display;
+                    }
+                }
+            }
+        }
+        s
+    }
     use std::path::{Path, PathBuf};
 
     use rusqlite::Connection;
@@ -853,7 +878,7 @@ mod tests {
         }
         for s in &sessions {
             let back = session_by_path(&conn, &s.source_ref.path).expect("读回会话");
-            assert_eq!(&back, s, "{}", s.source_ref.path);
+            assert_eq!(back, as_stored(s.clone()), "{}", s.source_ref.path);
         }
         // 确认 fixture 覆盖了要比较的字段：父链接、降级、文件触达、复制来的轮次
         assert!(sessions.iter().any(|s| s.parent.is_some()));
@@ -1608,7 +1633,7 @@ mod tests {
         for f in [&files[0], &files[2]] {
             let parsed = parse_session_file(&f.path, &f.kind).unwrap();
             let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
-            assert_eq!(back, parsed);
+            assert_eq!(back, as_stored(parsed));
         }
         // 读不了的记下原因，没有会话
         let (status, error, _) = file_row(&dir.db(), &unreadable);
@@ -1821,7 +1846,7 @@ mod tests {
         for f in &files {
             let parsed = parse_session_file(&f.path, &f.kind).unwrap();
             let back = session_by_path(&Connection::open(dir.db()).unwrap(), &path_str(&f.path)).unwrap();
-            assert_eq!(back, parsed);
+            assert_eq!(back, as_stored(parsed));
         }
     }
 
@@ -2490,5 +2515,75 @@ mod tests {
         assert!(!is_copy(None, "a"));
         assert!(!is_copy(Some("a"), "a"));
         assert!(is_copy(Some("b"), "a"));
+    }
+}
+
+#[cfg(test)]
+mod canonical_write_tests {
+    use super::*;
+    use crate::store::test_util::TempDir;
+    use crate::trace::claude_code::{SessionFile, SessionKind};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// 复制 `sess-orig.jsonl`，把所有 `cwd` 和一处文件路径换成另一种写法（虚构）。
+    fn respelled(dir: &TempDir, name: &str, cwd_json: &str, file_json: &str) -> SessionFile {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_code/store/sess-orig.jsonl");
+        let text = std::fs::read_to_string(src).unwrap();
+        let text = text.replace("\"cwd\":\"/work/demo\"", &format!("\"cwd\":\"{cwd_json}\""));
+        let text = text.replace("\"file_path\":\"/work/demo/o1.txt\"", &format!("\"file_path\":\"{file_json}\""));
+        let path = dir.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        SessionFile { path, kind: SessionKind::Main }
+    }
+
+    #[test]
+    fn two_spellings_of_a_project_are_stored_with_one_key() {
+        let dir = TempDir::new("canon_write");
+        // JSON 里的反斜杠要转义：文本里写 `C:\\Work\\Demo`
+        let a = respelled(&dir, "a.jsonl", "C:\\\\Work\\\\Demo", "C:\\\\Work\\\\Demo\\\\o1.txt");
+        let b = respelled(&dir, "b.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        let db = dir.db();
+        let report = ingest_files(&db, &[a, b], NOW);
+        assert_eq!((report.error.as_deref(), report.files_failed), (None, 0), "{report:?}");
+
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn.prepare("SELECT project_path, project_key FROM sessions ORDER BY project_path").unwrap();
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("C:/Work/Demo".to_string(), "c:/work/demo".to_string()),
+                ("C:/work/demo".to_string(), "c:/work/demo".to_string()),
+            ],
+            "显示路径是各自的规范形式，键相同"
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_a_touched_file_get_the_same_path_key() {
+        let dir = TempDir::new("canon_write_touch");
+        let a = respelled(&dir, "a.jsonl", "C:\\\\Work\\\\Demo", "C:\\\\Work\\\\Demo\\\\o1.txt");
+        let b = respelled(&dir, "b.jsonl", "c:/work/demo", "c:/work/demo/o1.txt");
+        let db = dir.db();
+        ingest_files(&db, &[a, b], NOW);
+
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn.prepare("SELECT path, path_key FROM file_touches WHERE path LIKE '%o1.txt' ORDER BY path").unwrap();
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(rows.len() >= 2, "两个会话各自触达了 o1.txt: {rows:?}");
+        for (path, key) in &rows {
+            assert_eq!(key.as_deref(), Some("c:/work/demo/o1.txt"), "{path}");
+        }
+        let paths: std::collections::BTreeSet<&str> = rows.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains("C:/Work/Demo/o1.txt") && paths.contains("C:/work/demo/o1.txt"), "{paths:?}");
     }
 }

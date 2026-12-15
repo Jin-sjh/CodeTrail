@@ -49,7 +49,7 @@
   - Verify: `cargo test … store::schema`；改坏复核：去掉授权合并（只保留第一行）、把映射挪进事务后让它读不到的情况，对应测试失败；全量 `cargo test …`。
   - Depends on: 2.1
 
-- [ ] 2.3 写入时规范化（设计 D8）
+- [x] 2.3 写入时规范化（设计 D8）
   - Files: `src-tauri/src/store/ingest.rs`（`write_session` 约 557 行，文件触达写入约 627 行）
   - Steps:
     - 先写失败的测试：两个来源的会话项目路径写法不同，入库后 `project_key` 相同，`project_path` 是规范形式；文件触达的两种写法 `path_key` 相同；增量采集的重复会话按键去重。
