@@ -129,7 +129,7 @@
   - Verify: `cargo test … mcp`、`cargo test --test mcp_pipe`；改坏复核：让参数不规范化，对应测试失败；全量 `cargo test …`。
   - Depends on: 3.3
 
-- [ ] 3.5 CP3 复核与文档
+- [x] 3.5 CP3 复核与文档
   - Files: `docs/mcp-setup.md`（`file_history` 路径说明）、`.viberigor/artifacts/project/architecture/architecture.md`、`domain-model.md`、`.viberigor/rules/scopes/tauri-backend.md`（草稿，不直接改，留给阶段 6 的用户审阅）、`.viberigor/changes/add-path-normalization/verification.md`
   - Steps: 更新文档；全量 `cargo test …`、`cargo clippy --all-targets …`、`npm run lint`、`npm test`、`npm run build`；真实会话冒烟（`CODETRAIL_SMOKE=1`，需用户同意，只输出数字）单独请示；独立安全审查（阶段 5）准备审查范围。
   - Verify: 全部命令结果写进 `verification.md`；与提案验收条件逐条对照。
